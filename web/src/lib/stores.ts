@@ -431,6 +431,14 @@ export async function pollForNewArticles(opts: { immediate?: boolean } = {}): Pr
 // also checks it to drop a top page that a load overtook.
 let articlesLoadSeq = 0;
 
+// A failed Load more keeps the pages already shown. A failed full load must
+// drop them: they belong to the previous view, and leaving them would render
+// that view's cards under the new view's header.
+function loadFailed(s: ArticleListState, append: boolean, err: unknown): ArticleListState {
+  if (append) return { ...s, loading: false, err: String(err) };
+  return { items: [], loading: false, hasMore: false, err: String(err) };
+}
+
 export async function loadArticles(view: ActiveView, append = false): Promise<void> {
   const seq = ++articlesLoadSeq;
   articles.update((s) => ({ ...s, loading: true, err: undefined }));
@@ -452,7 +460,7 @@ export async function loadArticles(view: ActiveView, append = false): Promise<vo
       if (!append) clearNewArticleBacklog();
     } catch (err) {
       if (seq !== articlesLoadSeq) return;
-      articles.update((s) => ({ ...s, loading: false, err: String(err) }));
+      articles.update((s) => loadFailed(s, append, err));
     }
     return;
   }
@@ -488,7 +496,7 @@ export async function loadArticles(view: ActiveView, append = false): Promise<vo
     }
   } catch (err) {
     if (seq !== articlesLoadSeq) return;
-    articles.update((s) => ({ ...s, loading: false, err: String(err) }));
+    articles.update((s) => loadFailed(s, append, err));
   }
 }
 

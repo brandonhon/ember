@@ -149,6 +149,29 @@ describe("loadArticles", () => {
   });
 });
 
+describe("loadArticles errors", () => {
+  const fail = () => new Response('{"error":{"code":"boom","message":"x"}}', { status: 500 });
+  it.each([
+    ["a list view", { kind: "feed", id: 2 } as const],
+    ["search", { kind: "search", query: "q" } as const],
+  ])("a failed full load of %s does not leave the previous view's cards", async (_, view) => {
+    articles.set({ items: [article({ id: 9 })], loading: false, hasMore: true, cursor: { pub: 1, id: 9 } });
+    fetchMock.mockResolvedValueOnce(fail());
+    await loadArticles(view);
+    const s = get(articles);
+    expect(s.items).toEqual([]);
+    expect(s.hasMore).toBe(false);
+    expect(s.err).toBeDefined();
+  });
+
+  it("a failed Load more keeps the pages already shown", async () => {
+    articles.set({ items: [article({ id: 9 })], loading: false, hasMore: true, cursor: { pub: 1, id: 9 } });
+    fetchMock.mockResolvedValueOnce(fail());
+    await loadArticles({ kind: "feed", id: 2 }, true);
+    expect(get(articles).items.map((a) => a.id)).toEqual([9]);
+  });
+});
+
 describe("setRead", () => {
   it("optimistically updates items and decrements unread", async () => {
     feeds.set([feedRow({ id: 1, unread: 5 })]);
