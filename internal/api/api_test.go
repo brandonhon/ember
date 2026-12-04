@@ -1366,3 +1366,67 @@ func TestFeeds_UpdateMetadata(t *testing.T) {
 		t.Errorf("after patch: %+v", list.Data)
 	}
 }
+
+// Pins the PATCH /api/admin/settings write path for the fields no other test
+// sends (SMTP, update check, passkey UV) and the exact 400 message of every
+// bounded int field.
+func TestAdminSettings_PatchWritesEveryField(t *testing.T) {
+	h := newHarness(t)
+	h.seedUser(t, "admin", "hunter2", true)
+	cl := h.login(t, "admin", "hunter2")
+	url := h.srv.URL + "/api/admin/settings"
+	ctx := context.Background()
+
+	body := map[string]any{
+		"smtp":                      map[string]any{"host": " mail.example ", "port": 2525, "starttls": false},
+		"update_check_enabled":      false,
+		"passkey_require_uv":        true,
+		"initial_backlog_hours":     12,
+		"poll_min_interval_seconds": 600,
+		"summary_grace_seconds":     30,
+		"summary_timeout_seconds":   60,
+	}
+	if code := patch(t, cl, url, body, nil); code != http.StatusOK {
+		t.Fatalf("PATCH = %d, want 200", code)
+	}
+	smtp := h.store.ResolveSMTPSettings(ctx, store.SMTPSettings{StartTLS: true})
+	if smtp.Host != "mail.example" || smtp.Port != 2525 || smtp.StartTLS {
+		t.Errorf("smtp = %+v, want host mail.example port 2525 starttls false", smtp)
+	}
+	if h.store.ResolveUpdateCheckEnabled(ctx, true) {
+		t.Error("update_check_enabled not persisted as false")
+	}
+	if !h.store.ResolvePasskeyRequireUV(ctx, false) {
+		t.Error("passkey_require_uv not persisted as true")
+	}
+	if got := h.store.ResolveBacklogHours(ctx, 24); got != 12 {
+		t.Errorf("initial_backlog_hours = %d, want 12", got)
+	}
+	if got := h.store.ResolvePollMinInterval(ctx, time.Hour); got != 10*time.Minute {
+		t.Errorf("poll_min_interval = %v, want 10m", got)
+	}
+	if got := h.store.ResolveSummaryGraceSeconds(ctx, 120); got != 30 {
+		t.Errorf("summary_grace_seconds = %d, want 30", got)
+	}
+	if got := h.store.ResolveSummaryTimeoutSeconds(ctx, 90); got != 60 {
+		t.Errorf("summary_timeout_seconds = %d, want 60", got)
+	}
+
+	for _, c := range []struct {
+		body string
+		msg  string
+	}{
+		{`{"initial_backlog_hours":-1}`, "initial_backlog_hours must be between 0 and 168"},
+		{`{"poll_min_interval_seconds":1}`, "poll_min_interval_seconds must be between 300 and 86400"},
+		{`{"reading_window_hours":1}`, "reading_window_hours must be between 24 and 168"},
+		{`{"search_window_hours":999}`, "search_window_hours must be between 24 and 168"},
+		{`{"summary_grace_seconds":-1}`, "summary_grace_seconds must be between 0 and 3600"},
+		{`{"summary_grace_seconds":3601}`, "summary_grace_seconds must be between 0 and 3600"},
+		{`{"summary_timeout_seconds":5}`, "summary_timeout_seconds must be between 10 and 900"},
+	} {
+		code, out := patchJSON(t, cl, url, []byte(c.body))
+		if code != http.StatusBadRequest || !strings.Contains(string(out), `"`+c.msg+`"`) {
+			t.Errorf("PATCH %s = %d %s, want 400 with %q", c.body, code, out, c.msg)
+		}
+	}
+}
