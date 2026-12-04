@@ -228,6 +228,14 @@
     // visible winner is marked read (the suppressor only hides unread copies).
     if (ids.length > 0) await setRead(ids, true, true);
 
+    // The user switched views while the request was in flight: the list now
+    // belongs to the new view, so refilling `v` would show the old view's
+    // cards under the new header. Only the badges still need reconciling.
+    if (get(activeView) !== v) {
+      await refreshSidebar();
+      return;
+    }
+
     // Fresh and All Unread list ONLY unread articles, so the just-read cards no
     // longer belong — reload the view so they drop out and the next batch of
     // unread pages in from the top. The other views deliberately keep the
