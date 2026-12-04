@@ -1037,29 +1037,7 @@ WHERE sub.muted = 0
 // (the SPA treats a missing key as zero). q.Unread is forced on; pass
 // FreshAfter / OnlySummarized to scope the window + summary gate.
 func (s *Store) CountUnreadByCategory(ctx context.Context, userID int64, q ListArticlesQuery) (map[int64]int, error) {
-	q.Unread = true
-	from, where, args := s.buildArticleFilter(userID, q, false)
-	if where == "" {
-		where = "WHERE s.category_id IS NOT NULL"
-	} else {
-		where += " AND s.category_id IS NOT NULL"
-	}
-	rows, err := s.reader().QueryContext(ctx,
-		fmt.Sprintf("SELECT s.category_id, COUNT(*)\n%s\n%s\nGROUP BY s.category_id", from, where), args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[int64]int{}
-	for rows.Next() {
-		var cid int64
-		var n int
-		if err := rows.Scan(&cid, &n); err != nil {
-			return nil, err
-		}
-		out[cid] = n
-	}
-	return out, rows.Err()
+	return s.countUnreadGrouped(ctx, userID, q, "s.category_id", "s.category_id IS NOT NULL")
 }
 
 // CountUnreadByFeed returns deduped unread counts keyed by feed id in a SINGLE
@@ -1071,22 +1049,36 @@ func (s *Store) CountUnreadByCategory(ctx context.Context, userID int64, q ListA
 // matching article appear in the map (the SPA treats a missing key as zero).
 // Pass FreshAfter / OnlySummarized to scope the window + summary gate.
 func (s *Store) CountUnreadByFeed(ctx context.Context, userID int64, q ListArticlesQuery) (map[int64]int, error) {
+	return s.countUnreadGrouped(ctx, userID, q, "a.feed_id", "")
+}
+
+// countUnreadGrouped counts unread articles matching q (via buildArticleFilter,
+// plus extraCond when non-empty) grouped by groupCol. Always returns a non-nil
+// map; groups with no matches are absent.
+func (s *Store) countUnreadGrouped(ctx context.Context, userID int64, q ListArticlesQuery, groupCol, extraCond string) (map[int64]int, error) {
 	q.Unread = true
 	from, where, args := s.buildArticleFilter(userID, q, false)
+	if extraCond != "" {
+		if where == "" {
+			where = "WHERE " + extraCond
+		} else {
+			where += " AND " + extraCond
+		}
+	}
 	rows, err := s.reader().QueryContext(ctx,
-		fmt.Sprintf("SELECT a.feed_id, COUNT(*)\n%s\n%s\nGROUP BY a.feed_id", from, where), args...)
+		fmt.Sprintf("SELECT %s, COUNT(*)\n%s\n%s\nGROUP BY %s", groupCol, from, where, groupCol), args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[int64]int{}
 	for rows.Next() {
-		var fid int64
+		var id int64
 		var n int
-		if err := rows.Scan(&fid, &n); err != nil {
+		if err := rows.Scan(&id, &n); err != nil {
 			return nil, err
 		}
-		out[fid] = n
+		out[id] = n
 	}
 	return out, rows.Err()
 }
