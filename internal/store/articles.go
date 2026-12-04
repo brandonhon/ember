@@ -309,32 +309,7 @@ func (s *Store) MarkUnsummarizedDisabled(ctx context.Context) (int64, error) {
 // per-feed opt-out was in force, and a model name means the article is done —
 // re-running any of those would burn inference the admin did not ask for.
 func (s *Store) ResetDisabledSummaries(ctx context.Context) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id FROM articles WHERE summary_model = 'disabled'`)
-	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	if _, err := s.DB.ExecContext(ctx,
-		`UPDATE articles SET summary_model = NULL, summary = '' WHERE summary_model = 'disabled'`); err != nil {
-		return nil, err
-	}
-	return ids, nil
+	return s.resetSummaryMarker(ctx, `summary_model = 'disabled'`)
 }
 
 // ResetExcludedByFeed clears the 'excluded' marker on a feed's articles and
@@ -347,33 +322,7 @@ func (s *Store) ResetDisabledSummaries(ctx context.Context) ([]int64, error) {
 // failures). Folding the two together would let the Resummarize action burn
 // inference on a feed the user is still opted out of.
 func (s *Store) ResetExcludedByFeed(ctx context.Context, feedID int64) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id FROM articles WHERE feed_id = ? AND summary_model = 'excluded'`, feedID)
-	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	if _, err := s.DB.ExecContext(ctx,
-		`UPDATE articles SET summary_model = NULL, summary = '' WHERE feed_id = ? AND summary_model = 'excluded'`,
-		feedID); err != nil {
-		return nil, err
-	}
-	return ids, nil
+	return s.resetSummaryMarker(ctx, `feed_id = ? AND summary_model = 'excluded'`, feedID)
 }
 
 // ResetAllDeferred clears the 'deferred' marker everywhere and returns the ids
@@ -393,32 +342,7 @@ func (s *Store) ResetExcludedByFeed(ctx context.Context, feedID int64) ([]int64,
 // the article is done. Only 'deferred' — "nobody has asked for this one yet" —
 // is answered by a change of mode.
 func (s *Store) ResetAllDeferred(ctx context.Context) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id FROM articles WHERE summary_model = 'deferred'`)
-	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	if _, err := s.DB.ExecContext(ctx,
-		`UPDATE articles SET summary_model = NULL, summary = '' WHERE summary_model = 'deferred'`); err != nil {
-		return nil, err
-	}
-	return ids, nil
+	return s.resetSummaryMarker(ctx, `summary_model = 'deferred'`)
 }
 
 // ResetDeferredByFeed clears the 'deferred' marker on a feed's articles and
@@ -436,41 +360,21 @@ func (s *Store) ResetAllDeferred(ctx context.Context) ([]int64, error) {
 // summaries off for this feed", a stronger statement than "nobody has asked
 // for this one yet", and a mode change must not quietly undo it.
 func (s *Store) ResetDeferredByFeed(ctx context.Context, feedID int64) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id FROM articles WHERE feed_id = ? AND summary_model = 'deferred'`, feedID)
-	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	if _, err := s.DB.ExecContext(ctx,
-		`UPDATE articles SET summary_model = NULL, summary = '' WHERE feed_id = ? AND summary_model = 'deferred'`,
-		feedID); err != nil {
-		return nil, err
-	}
-	return ids, nil
+	return s.resetSummaryMarker(ctx, `feed_id = ? AND summary_model = 'deferred'`, feedID)
 }
 
 // ResetSummariesByFeed clears summary_model on every article in the feed
 // where it currently equals 'skipped'. Returns the affected article IDs so
 // the poller can re-enqueue them for a fresh summarize attempt.
 func (s *Store) ResetSummariesByFeed(ctx context.Context, feedID int64) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id FROM articles WHERE feed_id = ? AND summary_model = 'skipped'`, feedID)
+	return s.resetSummaryMarker(ctx, `feed_id = ? AND summary_model = 'skipped'`, feedID)
+}
+
+// resetSummaryMarker selects the ids of articles matching where, then clears
+// summary_model and summary on those same rows, returning the ids so the caller
+// can re-enqueue them. Returns nil (no UPDATE issued) when nothing matches.
+func (s *Store) resetSummaryMarker(ctx context.Context, where string, args ...any) ([]int64, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM articles WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -491,8 +395,7 @@ func (s *Store) ResetSummariesByFeed(ctx context.Context, feedID int64) ([]int64
 		return nil, nil
 	}
 	if _, err := s.DB.ExecContext(ctx,
-		`UPDATE articles SET summary_model = NULL, summary = '' WHERE feed_id = ? AND summary_model = 'skipped'`,
-		feedID); err != nil {
+		`UPDATE articles SET summary_model = NULL, summary = '' WHERE `+where, args...); err != nil {
 		return nil, err
 	}
 	return ids, nil
