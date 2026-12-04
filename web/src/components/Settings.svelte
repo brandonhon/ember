@@ -217,31 +217,53 @@
     }
   }
 
-  // Human-readable label for the active section, used in the mobile drill-down
-  // header. Keeps in sync with the nav button text.
-  const sectionLabel = $derived.by((): string => {
-    switch (section) {
-      case "profile": return "Profile";
-      case "passkeys": return "Passkeys";
-      case "notifications": return "Notifications";
-      case "inbox": return "Email inbox";
-      case "preferences": return "Preferences";
-      case "mobile": return "Mobile clients";
-      case "filters": return "Filters";
-      case "feeds": return "Feeds";
-      case "stats": return "Reading stats";
-      case "digest": return "Daily digest";
-      case "starter": return "Starter packs";
-      case "import": return "Import & migrate";
-      case "llm": return "Language model";
-      case "branding": return "Branding";
-      case "database": return "Database";
-      case "session": return "Sessions";
-      case "email": return "Email / SMTP";
-      case "users": return "Users";
-      case "about": return "About";
+  // Settings rail, in display order. `label` is the nav button text, the
+  // mobile drill-down header and the section's <h3>; the group's `eyebrow`
+  // (default: its label) heads each section. `admin` hides the entry (and the
+  // whole group) from non-admins and tints its icon.
+  type NavItem = { id: Section; label: string; admin?: boolean };
+  type NavGroup = { label: string; eyebrow?: string; admin?: boolean; items: NavItem[] };
+  const NAV: NavGroup[] = [
+    { label: "Account", items: [
+      { id: "profile", label: "Profile" },
+      { id: "passkeys", label: "Passkeys" },
+      { id: "notifications", label: "Notifications" },
+      { id: "inbox", label: "Email inbox" },
+    ] },
+    { label: "Reading", items: [
+      { id: "preferences", label: "Preferences" },
+      { id: "filters", label: "Filters" },
+      { id: "feeds", label: "Feeds", admin: true },
+      { id: "digest", label: "Daily digest" },
+      { id: "stats", label: "Reading stats" },
+      { id: "mobile", label: "Mobile clients" },
+    ] },
+    { label: "Import & Data", eyebrow: "Import & data", items: [
+      { id: "import", label: "Import & migrate" },
+      { id: "starter", label: "Starter packs" },
+    ] },
+    { label: "Administration", admin: true, items: [
+      { id: "llm", label: "Language model", admin: true },
+      { id: "branding", label: "Branding", admin: true },
+      { id: "database", label: "Database", admin: true },
+      { id: "session", label: "Sessions", admin: true },
+      { id: "email", label: "Email / SMTP", admin: true },
+      { id: "users", label: "Users", admin: true },
+    ] },
+    { label: "System", items: [
+      { id: "about", label: "About" },
+    ] },
+  ];
+  const activeNav = $derived.by(() => {
+    for (const g of NAV) {
+      const item = g.items.find((i) => i.id === section);
+      if (item) return { group: g, item };
     }
+    return undefined;
   });
+  // Human-readable label for the active section, used in the mobile drill-down
+  // header.
+  const sectionLabel = $derived(activeNav?.item.label ?? "");
 
   // Daily digest state -------------------------------------------------
   let digest = $state<UserDigest | null>(null);
@@ -1546,51 +1568,26 @@
 
     <div class="layout" data-view={isMobile ? (sectionPicked ? "detail" : "list") : "split"}>
       <nav class="nav" aria-label="Settings sections">
-        <div class="nav-group">
-          <div class="nav-label">Account</div>
-          <button class:active={section === "profile"} on:click={() => pickSection("profile")} data-testid="settings-profile"><span class="nav-ic">{@html NAV_ICONS.profile}</span>Profile</button>
-          <button class:active={section === "passkeys"} on:click={() => pickSection("passkeys")} data-testid="settings-passkeys"><span class="nav-ic">{@html NAV_ICONS.passkeys}</span>Passkeys</button>
-          <button class:active={section === "notifications"} on:click={() => pickSection("notifications")} data-testid="settings-notifications"><span class="nav-ic">{@html NAV_ICONS.notifications}</span>Notifications</button>
-          <button class:active={section === "inbox"} on:click={() => pickSection("inbox")} data-testid="settings-inbox"><span class="nav-ic">{@html NAV_ICONS.inbox}</span>Email inbox</button>
-        </div>
-        <div class="nav-group">
-          <div class="nav-label">Reading</div>
-          <button class:active={section === "preferences"} on:click={() => pickSection("preferences")} data-testid="settings-preferences"><span class="nav-ic">{@html NAV_ICONS.preferences}</span>Preferences</button>
-          <button class:active={section === "filters"} on:click={() => pickSection("filters")} data-testid="settings-filters"><span class="nav-ic">{@html NAV_ICONS.filters}</span>Filters</button>
-          {#if $user?.is_admin}
-            <button class:active={section === "feeds"} on:click={() => pickSection("feeds")} data-testid="settings-feeds"><span class="nav-ic nav-ic-admin">{@html NAV_ICONS.feeds}</span>Feeds</button>
+        {#each NAV as group (group.label)}
+          {#if !group.admin || $user?.is_admin}
+            <div class="nav-group">
+              <div class="nav-label">{group.label}</div>
+              {#each group.items as item (item.id)}
+                {#if !item.admin || $user?.is_admin}
+                  <button class:active={section === item.id} on:click={() => pickSection(item.id)} data-testid="settings-{item.id}"><span class="nav-ic" class:nav-ic-admin={item.admin}>{@html NAV_ICONS[item.id]}</span>{item.label}</button>
+                {/if}
+              {/each}
+            </div>
           {/if}
-          <button class:active={section === "digest"} on:click={() => pickSection("digest")} data-testid="settings-digest"><span class="nav-ic">{@html NAV_ICONS.digest}</span>Daily digest</button>
-          <button class:active={section === "stats"} on:click={() => pickSection("stats")} data-testid="settings-stats"><span class="nav-ic">{@html NAV_ICONS.stats}</span>Reading stats</button>
-          <button class:active={section === "mobile"} on:click={() => pickSection("mobile")} data-testid="settings-mobile"><span class="nav-ic">{@html NAV_ICONS.mobile}</span>Mobile clients</button>
-        </div>
-        <div class="nav-group">
-          <div class="nav-label">Import &amp; Data</div>
-          <button class:active={section === "import"} on:click={() => pickSection("import")} data-testid="settings-import"><span class="nav-ic">{@html NAV_ICONS.import}</span>Import &amp; migrate</button>
-          <button class:active={section === "starter"} on:click={() => pickSection("starter")} data-testid="settings-starter"><span class="nav-ic">{@html NAV_ICONS.starter}</span>Starter packs</button>
-        </div>
-
-        {#if $user?.is_admin}
-          <div class="nav-group">
-            <div class="nav-label">Administration</div>
-            <button class:active={section === "llm"} on:click={() => pickSection("llm")} data-testid="settings-llm"><span class="nav-ic nav-ic-admin">{@html NAV_ICONS.llm}</span>Language model</button>
-            <button class:active={section === "branding"} on:click={() => pickSection("branding")} data-testid="settings-branding"><span class="nav-ic nav-ic-admin">{@html NAV_ICONS.branding}</span>Branding</button>
-            <button class:active={section === "database"} on:click={() => pickSection("database")} data-testid="settings-database"><span class="nav-ic nav-ic-admin">{@html NAV_ICONS.database}</span>Database</button>
-            <button class:active={section === "session"} on:click={() => pickSection("session")} data-testid="settings-session"><span class="nav-ic nav-ic-admin">{@html NAV_ICONS.session}</span>Sessions</button>
-            <button class:active={section === "email"} on:click={() => pickSection("email")} data-testid="settings-email"><span class="nav-ic nav-ic-admin">{@html NAV_ICONS.email}</span>Email / SMTP</button>
-            <button class:active={section === "users"} on:click={() => pickSection("users")} data-testid="settings-users"><span class="nav-ic nav-ic-admin">{@html NAV_ICONS.users}</span>Users</button>
-          </div>
-        {/if}
-        <div class="nav-group">
-          <div class="nav-label">System</div>
-          <button class:active={section === "about"} on:click={() => pickSection("about")} data-testid="settings-about"><span class="nav-ic">{@html NAV_ICONS.about}</span>About</button>
-        </div>
+        {/each}
       </nav>
 
       <div class="content">
+        {#if activeNav && (!activeNav.item.admin || $user?.is_admin)}
+          <div class="eyebrow">{activeNav.group.eyebrow ?? activeNav.group.label}</div>
+          <h3>{activeNav.item.label}</h3>
+        {/if}
         {#if section === "profile"}
-          <div class="eyebrow">Account</div>
-          <h3>Profile</h3>
           <p class="hint">Your account on this server — set your email, manage your password.</p>
           <div class="identity">
             <div class="avatar">{($user?.username ?? "?").slice(0, 1).toUpperCase()}</div>
@@ -1642,8 +1639,6 @@
         {/if}
 
         {#if section === "passkeys"}
-          <div class="eyebrow">Account</div>
-          <h3>Passkeys</h3>
           {#if !canPasskey}
             <p class="hint">Your browser doesn't support passkeys.</p>
           {:else}
@@ -1724,8 +1719,6 @@
         {/if}
 
         {#if section === "inbox"}
-          <div class="eyebrow">Account</div>
-          <h3>Email inbox</h3>
           <p class="hint">
             A private address that turns any newsletter into a feed —
             Substack, Beehiiv, anything without RSS.
@@ -1768,8 +1761,6 @@
         {/if}
 
         {#if section === "notifications"}
-          <div class="eyebrow">Account</div>
-          <h3>Notifications</h3>
           <p class="hint">
             Web Push reminders delivered to your browser or installed app,
             even when Ember is closed.
@@ -1834,8 +1825,6 @@
         {/if}
 
         {#if section === "preferences"}
-          <div class="eyebrow">Reading</div>
-          <h3>Preferences</h3>
           <p class="hint">How Ember looks and reads, stored locally on this device.</p>
           <div class="card">
           <div class="card-head"><h4>Appearance</h4></div>
@@ -1918,8 +1907,6 @@
         {/if}
 
         {#if section === "mobile"}
-          <div class="eyebrow">Reading</div>
-          <h3>Mobile clients</h3>
           <p class="hint">
             Connect Reeder, FeedMe, or any Fever-compatible app with the URL and key below.
           </p>
@@ -1956,8 +1943,6 @@
         {/if}
 
         {#if section === "filters"}
-          <div class="eyebrow">Reading</div>
-          <h3>Filters</h3>
           <p class="hint">
             Rules applied to new articles as they arrive — tag, star, hide, or file into a board.
           </p>
@@ -1973,8 +1958,6 @@
         {/if}
 
         {#if section === "stats"}
-          <div class="eyebrow">Reading</div>
-          <h3>Reading stats</h3>
           <p class="hint">Your activity over the last 30 days.</p>
           {#if statsErr}<p class="error">{statsErr}</p>{/if}
           {#if !statsData}
@@ -2024,8 +2007,6 @@
         {/if}
 
         {#if section === "digest"}
-          <div class="eyebrow">Reading</div>
-          <h3>Daily digest</h3>
           <p class="hint">One email a day with the articles in your chosen view. Requires server SMTP.</p>
           {#if digestErr}<p class="error" data-testid="digest-err">{digestErr}</p>{/if}
           {#if digestMsg}<p class="ok" data-testid="digest-msg">{digestMsg}</p>{/if}
@@ -2088,8 +2069,6 @@
         {/if}
 
         {#if section === "import"}
-          <div class="eyebrow">Import &amp; data</div>
-          <h3>Import &amp; migrate</h3>
           <p class="hint">Bring your library and subscriptions into Ember. Nothing here touches your existing feeds.</p>
 
           <input type="file" accept=".xml,application/xml,text/xml" bind:this={ttrssFileInput} on:change={ttrssFilePick} style="display:none" data-testid="ttrss-file-input" />
@@ -2138,8 +2117,6 @@
         {/if}
 
         {#if section === "starter"}
-          <div class="eyebrow">Import &amp; data</div>
-          <h3>Starter packs</h3>
           <p class="hint">Curated bundles of feeds. Add a pack to create its folder and subscribe in one click — already-subscribed feeds are skipped.</p>
           {#if starterErr}<p class="error">{starterErr}</p>{/if}
           {#if starterMsg}<p class="ok" data-testid="starter-msg">{starterMsg}</p>{/if}
@@ -2181,8 +2158,6 @@
         {/if}
 
         {#if section === "llm" && $user?.is_admin}
-          <div class="eyebrow">Administration</div>
-          <h3>Language model</h3>
           <p class="hint">Switch models or pull new ones from Ollama. The recommendation matches your host.</p>
           {#if llmErr}<p class="error" data-testid="llm-error">{llmErr}</p>{/if}
           {#if llmMsg}<p class="ok" data-testid="llm-msg">{llmMsg}</p>{/if}
@@ -2478,8 +2453,6 @@
         {/if}
 
         {#if section === "branding" && $user?.is_admin}
-          <div class="eyebrow">Administration</div>
-          <h3>Branding</h3>
           <p class="hint">Customize the name, tab title, and favicon for everyone on this server. Leave a field blank to restore the default.</p>
           {#if brandingErr}<p class="error">{brandingErr}</p>{/if}
           {#if brandingMsg}<p class="ok" data-testid="branding-msg">{brandingMsg}</p>{/if}
@@ -2519,8 +2492,6 @@
         {/if}
 
         {#if section === "database" && $user?.is_admin}
-          <div class="eyebrow">Administration</div>
-          <h3>Database</h3>
           <p class="hint">Backups, retention, and OPML export schedules. Articles auto-prune after one week.</p>
           {#if dbErr}<p class="error">{dbErr}</p>{/if}
           {#if dbMsg}<p class="ok" data-testid="db-msg">{dbMsg}</p>{/if}
@@ -2682,8 +2653,6 @@
         {/if}
 
         {#if section === "users" && $user?.is_admin}
-          <div class="eyebrow">Administration</div>
-          <h3>Users</h3>
           <p class="hint">Everyone with an account on this server.</p>
           {#if usersErr}<p class="error" data-testid="users-error">{usersErr}</p>{/if}
           {#if usersMsg}<p class="ok" data-testid="users-msg">{usersMsg}</p>{/if}
@@ -2775,8 +2744,6 @@
         {/if}
 
         {#if section === "session" && $user?.is_admin}
-          <div class="eyebrow">Administration</div>
-          <h3>Sessions</h3>
           <p class="hint">
             Idle timeout for a sign-in: sessions stay valid this long between visits and slide
             forward while you're active, up to 30 days from sign-in before re-authentication is
@@ -2829,8 +2796,6 @@
         {/if}
 
         {#if section === "email" && $user?.is_admin}
-          <div class="eyebrow">Administration</div>
-          <h3>Email / SMTP</h3>
           <p class="hint">
             Outbound mail for the daily digest and test messages. These fields override the
             <code>EMBER_SMTP_*</code> environment variables at runtime; changes take effect on
@@ -2936,8 +2901,6 @@
         {/if}
 
         {#if section === "feeds"}
-          <div class="eyebrow">Reading</div>
-          <h3>Feeds</h3>
           <p class="hint">How often Ember checks for new articles and how far back the reading &amp; search views reach.</p>
           {#if feedErr}<p class="error" data-testid="feeds-error">{feedErr}</p>{/if}
           {#if feedMsg}<p class="ok" data-testid="feeds-msg">{feedMsg}</p>{/if}
@@ -3006,8 +2969,6 @@
         {/if}
 
         {#if section === "about"}
-          <div class="eyebrow">System</div>
-          <h3>About</h3>
           <p class="hint">Build information and project links.</p>
           <div class="card">
             <div class="identity" style="margin: 14px 0;">
