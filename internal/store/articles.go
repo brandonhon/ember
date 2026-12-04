@@ -717,11 +717,13 @@ LEFT JOIN article_state st ON st.article_id = a.id AND st.user_id = ?`
 		// join is still needed, LEFT and optional, because summaryProjection
 		// reads `s.summarize`: a subscriber who opted out stays opted out here,
 		// and a non-subscriber's NULL falls through to the summary being shown.
+		// EXISTS rather than a JOIN on shares: shares has no unique constraint,
+		// so the same article shared twice would otherwise list (and count) twice.
 		from = `
 FROM articles a
-JOIN shares sh ON sh.article_id = a.id AND sh.to_user = ?
 LEFT JOIN subscriptions s ON s.feed_id = a.feed_id AND s.user_id = ?
 LEFT JOIN article_state st ON st.article_id = a.id AND st.user_id = ?`
+		conds = append(conds, "EXISTS (SELECT 1 FROM shares sh WHERE sh.article_id = a.id AND sh.to_user = ?)")
 		args = args[:0]
 		args = append(args, userID, userID, userID)
 	case "starred":
