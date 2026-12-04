@@ -194,8 +194,8 @@ Its **Keep** prunes old exports the same way.
 ### Time windows, retention, and counts
 
 Ember keeps articles for a **fixed rolling 1-week (168h) retention window**, then prunes
-them automatically (a daily delete-only sweep). Starred, Read-Later, board-pinned, and
-shared articles are exempt and kept indefinitely. This retention window is **not**
+them automatically (a daily delete-only sweep). Starred, Read-Later, board-pinned, tagged,
+and shared articles are exempt and kept indefinitely. This retention window is **not**
 configurable — it's the hard ceiling for the two settings below, because you can't surface
 what's already been pruned.
 

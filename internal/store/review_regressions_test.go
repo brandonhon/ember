@@ -94,3 +94,44 @@ func TestMarkReadWithSiblings_IgnoresForeignSource(t *testing.T) {
 		t.Error("own article flipped read via a foreign source id")
 	}
 }
+
+// A user tag is deliberate curation like a star or board pin, so a tagged
+// article must survive both the retention sweep and the admin Cleanup.
+func TestPruneAndCleanup_KeepTaggedArticles(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		prune func(*Store) error
+	}{
+		{"PruneArticles", func(s *Store) error {
+			_, err := s.PruneArticles(context.Background(), RetentionHours*time.Hour)
+			return err
+		}},
+		{"Cleanup", func(s *Store) error {
+			_, err := s.Cleanup(context.Background(), RetentionHours*time.Hour)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewTest(t)
+			now := time.Unix(1_700_000_000, 0)
+			s.Now = func() time.Time { return now }
+			ctx := context.Background()
+			userID, feedID := seedUserAndFeed(t, s, "alice")
+			old := now.Add(-10 * 24 * time.Hour).Unix()
+			tagged, _, _ := s.UpsertArticle(ctx, mkArticle(feedID, "tagged", "Old tagged", "h1", old))
+			plain, _, _ := s.UpsertArticle(ctx, mkArticle(feedID, "plain", "Old plain", "h2", old))
+			if err := s.AddArticleTag(ctx, userID, tagged.ID, "keep"); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.prune(s); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.GetArticle(ctx, tagged.ID); err != nil {
+				t.Error("old tagged article must survive")
+			}
+			if _, err := s.GetArticle(ctx, plain.ID); err == nil {
+				t.Error("old untagged article should be removed")
+			}
+		})
+	}
+}
