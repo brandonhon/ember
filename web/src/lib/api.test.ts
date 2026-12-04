@@ -137,4 +137,59 @@ describe("api client", () => {
     expect(init.method).toBe("POST");
     expect(res.data).toEqual({ reset: 314, enqueued: 314 });
   });
+
+  // File uploads bypass call(): multipart body, CSRF header, and an ApiError
+  // whose code is always http_<status> (the envelope's code is ignored).
+  describe.each([
+    ["importOPML", "/api/feeds/import", { imported: 3 }],
+    ["importTTRSS", "/api/feeds/import-ttrss", { total: 3, imported: 2, skipped: 1 }],
+  ] as const)("%s upload", (name, path, data) => {
+    const upload = (f: File) => (api[name] as (f: File) => Promise<unknown>)(f);
+    const file = new File(["<opml/>"], "subs.xml", { type: "text/xml" });
+
+    it("POSTs the file as multipart with the CSRF header and returns the envelope", async () => {
+      document.cookie = "ember_csrf=tok%20123";
+      fetchMock.mockResolvedValueOnce(ok(data));
+      const res = await upload(file);
+      document.cookie = "ember_csrf=; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+      const [url, init] = fetchMock.mock.calls[0] as [string, FetchInit];
+      expect(url).toBe(path);
+      expect(init.method).toBe("POST");
+      expect(init.credentials).toBe("include");
+      expect(init.headers).toEqual({ "X-Ember-CSRF": "tok 123" });
+      expect(init.body).toBeInstanceOf(FormData);
+      expect(((init.body as FormData).get("file") as File).name).toBe("subs.xml");
+      expect(res).toEqual({ data });
+    });
+
+    it("sends no CSRF header without the cookie", async () => {
+      fetchMock.mockResolvedValueOnce(ok(data));
+      await upload(file);
+      const [, init] = fetchMock.mock.calls[0] as [string, FetchInit];
+      expect(init.headers).toEqual({});
+    });
+
+    it("throws ApiError with the envelope message and an http_<status> code, without the 401 event", async () => {
+      const handler = vi.fn();
+      window.addEventListener("ember:unauthorized", handler);
+      fetchMock.mockResolvedValueOnce(err(401, "unauthorized", "log in first"));
+      const e = (await upload(file).catch((x: unknown) => x)) as ApiError;
+      window.removeEventListener("ember:unauthorized", handler);
+      expect(e).toBeInstanceOf(ApiError);
+      expect(e.status).toBe(401);
+      expect(e.code).toBe("http_401");
+      expect(e.message).toBe("log in first");
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+    it("keeps statusText when the error body is not JSON", async () => {
+      fetchMock.mockResolvedValueOnce(
+        new Response("oops", { status: 413, statusText: "Payload Too Large" }),
+      );
+      const e = (await upload(file).catch((x: unknown) => x)) as ApiError;
+      expect(e.status).toBe(413);
+      expect(e.code).toBe("http_413");
+      expect(e.message).toBe("Payload Too Large");
+    });
+  });
 });
