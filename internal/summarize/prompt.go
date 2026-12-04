@@ -18,6 +18,15 @@ import (
 // long article can't blow the context window.
 const DefaultMaxInput = 8000
 
+// maxInputOrDefault maps a backend's zero MaxInput to DefaultMaxInput, so an
+// unset field still truncates rather than meaning "unbounded".
+func maxInputOrDefault(n int) int {
+	if n == 0 {
+		return DefaultMaxInput
+	}
+	return n
+}
+
 // systemInstruction is the role/safety half of the prompt, split out for
 // chat-shaped backends (OpenAI-compatible, Claude) that take a dedicated system
 // message. Ollama's /api/generate takes one flat prompt, so BuildPrompt
