@@ -183,58 +183,9 @@ func run() error {
 	// with cluster_id='' until the backfill catches up.
 	st.BackfillClustersAsync(ctx, logger)
 
-	sessionKey := cfg.SessionKey
-	if sessionKey == "" && cfg.TestMode {
-		// Test mode falls back to a hardcoded, publicly-known signing key so
-		// e2e runs don't need a generated key. Anyone with this key can forge
-		// session cookies — so this path must NEVER be hit in production. Warn
-		// loudly; the operator should see it even at default log level.
-		sessionKey = "00000000000000000000000000000000-ember-test-mode-key"
-		logger.Warn("TEST MODE: using a hardcoded, publicly-known session signing key — " +
-			"session cookies are forgeable. Never run EMBER_TEST_MODE in production. " +
-			"Set EMBER_SESSION_KEY and unset EMBER_TEST_MODE for any real deployment.")
-	}
-	a, err := auth.New(st, sessionKey)
+	a, sessionKey, err := buildAuth(ctx, cfg, st, logger)
 	if err != nil {
-		return fmt.Errorf("auth: %w", err)
-	}
-	// Cookie Secure flag: honor EMBER_SECURE_COOKIES (default true); test mode
-	// always forces it off for plain-HTTP e2e runs.
-	a.SecureCookies = cfg.SecureCookies
-	if cfg.TestMode {
-		a.SecureCookies = false
-	}
-	// Direct-exposure guardrail: the app serves plain HTTP and expects a
-	// TLS-terminating proxy in front. Warn loudly if it looks like it's bound
-	// to a public interface with Secure cookies on (→ browsers drop the cookie,
-	// auth breaks) and no trusted proxy configured.
-	warnDirectExposure(cfg, logger)
-	// Apply operator-configured session lifetime if EMBER_SESSION_TTL was set.
-	// Zero (cfg.SessionTTL not parsed) and out-of-range values fall through
-	// to auth.DefaultSessionTTL — SetSessionTTL returns an error rather than
-	// silently accepting bad values.
-	if cfg.SessionTTL > 0 {
-		if err := a.SetSessionTTL(cfg.SessionTTL); err != nil {
-			logger.Warn("EMBER_SESSION_TTL rejected, using default",
-				"requested", cfg.SessionTTL, "err", err,
-				"min", auth.MinSessionTTL, "max", auth.MaxSessionTTL)
-		}
-	}
-	// Admin-set session TTL persisted in app_settings overrides the env var
-	// so changes via Settings → Sessions survive a restart. Same validation
-	// as the HTTP handler — a hand-edited DB row with a 1-second TTL would
-	// be rejected here instead of silently breaking session issuance.
-	if v, _ := st.GetAppSetting(ctx, "session_ttl_seconds"); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
-			if e := a.SetSessionTTL(time.Duration(n) * time.Second); e != nil {
-				logger.Warn("session_ttl_seconds app_setting rejected",
-					"seconds", n, "err", e,
-					"min_seconds", int64(auth.MinSessionTTL.Seconds()),
-					"max_seconds", int64(auth.MaxSessionTTL.Seconds()))
-			} else {
-				logger.Info("loaded session_ttl_seconds from app_settings", "seconds", n)
-			}
-		}
+		return err
 	}
 
 	// WebAuthn (passkeys). Optional — requires EMBER_PUBLIC_URL so the relying
@@ -329,59 +280,7 @@ func run() error {
 	// and restarting. The poller and the API both consult
 	// ResolveSummariesEnabled per call, so nothing is summarized while the
 	// setting is off.
-	backendFallbacks := api.BackendFallbacks{
-		Backend:       cfg.SummaryBackend,
-		APIKey:        cfg.SummaryAPIKey,
-		OllamaBaseURL: cfg.OllamaURL,
-		OllamaModel:   cfg.OllamaModel,
-		HostedBaseURL: cfg.SummaryBaseURL,
-		HostedModel:   cfg.SummaryModel,
-	}
-	backend := &summarize.Switcher{}
-	var ollamaSum *summarize.Ollama
-	switch {
-	case cfg.TestMode:
-		logger.Warn("AI summarizer: using noop (test mode) — set EMBER_OLLAMA_URL for real summaries")
-		backend.Set(summarize.Noop{})
-	default:
-		live := api.ResolveBackend(ctx, st, backendFallbacks)
-		sum, oll := api.BuildBackend(live)
-		backend.Set(sum)
-		ollamaSum = oll
-		if oll != nil {
-			// Load any persisted generation tunables so they survive a restart.
-			// Ollama-only: they map to /api/generate's options block, which the
-			// hosted backends have no equivalent for.
-			opts := summarize.Options{}
-			if v, _ := st.GetAppSetting(ctx, "llm_temperature"); v != "" {
-				if f, err := strconv.ParseFloat(v, 64); err == nil {
-					opts.Temperature = f
-				}
-			}
-			if v, _ := st.GetAppSetting(ctx, "llm_top_p"); v != "" {
-				if f, err := strconv.ParseFloat(v, 64); err == nil {
-					opts.TopP = f
-				}
-			}
-			if v, _ := st.GetAppSetting(ctx, "llm_num_ctx"); v != "" {
-				if n, err := strconv.Atoi(v); err == nil {
-					opts.NumCtx = n
-				}
-			}
-			oll.SetOptions(opts)
-		}
-		// The API key is deliberately absent from this line and every other
-		// one: it is a paid credential and logs outlive the process.
-		logger.Info("AI summarizer configured", "backend", live.Backend,
-			"base_url", live.BaseURL, "model", live.Model, "ready", sum != nil)
-		if sum == nil {
-			logger.Warn("AI summarizer: backend selected but not usable yet — finish configuring it in Settings → Language model",
-				"backend", live.Backend)
-		}
-	}
-	if cfg.DisableSummaries {
-		logger.Info("AI summaries default to off (EMBER_DISABLE_SUMMARIES); an admin can enable them in Settings")
-	}
+	backend, ollamaSum, backendFallbacks := buildSummarizer(ctx, cfg, st, logger)
 
 	// Block redirects to private/internal addresses on every feed fetch — the
 	// guard is baked into the fetcher at construction.
@@ -433,6 +332,14 @@ func run() error {
 		updChecker = updatecheck.New(version, "brandonhon/ember", logger.With("component", "update-check"))
 	}
 
+	// Env-derived SMTP settings: the digest sender's fallback below and the
+	// admin settings endpoints' default (see deps).
+	smtpFallback := store.SMTPSettings{
+		Host: cfg.SMTPHost, Port: cfg.SMTPPort,
+		Username: cfg.SMTPUser, Password: cfg.SMTPPassword,
+		From: cfg.SMTPFrom, StartTLS: cfg.SMTPStartTLS,
+	}
+
 	// Background poller. Skipped in test mode — articles are pre-seeded and
 	// the fake feed URL doesn't resolve.
 	if !cfg.TestMode {
@@ -445,51 +352,10 @@ func run() error {
 		// config from app_settings overlaid on the env-derived fallback, so
 		// admins can configure SMTP via Settings without restarting. When
 		// SMTP isn't configured (no host/port/from), the tick is a no-op.
-		smtpFallback := store.SMTPSettings{
-			Host: cfg.SMTPHost, Port: cfg.SMTPPort,
-			Username: cfg.SMTPUser, Password: cfg.SMTPPassword,
-			From: cfg.SMTPFrom, StartTLS: cfg.SMTPStartTLS,
-		}
 		sender := &digest.Sender{Store: st}
 		runBG(func() { runDigestSender(ctx, st, sender, smtpFallback, logger.With("component", "digest")) })
-		// Reap stale WebAuthn ceremony rows (created_at < now-5m). Cheap.
-		runBG(func() {
-			t := time.NewTicker(15 * time.Minute)
-			defer t.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-t.C:
-					_ = st.CleanupWebAuthnSessions(ctx)
-				}
-			}
-		})
-		// Reap expired sessions hourly. Cookies are deleted lazily on access,
-		// but never-revisited rows (logged-out browsers, rotated cookies)
-		// would otherwise accumulate forever.
-		runBG(func() {
-			t := time.NewTicker(1 * time.Hour)
-			defer t.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-t.C:
-					if n, err := a.CleanupExpiredSessions(ctx); err != nil {
-						logger.Warn("session cleanup failed", "err", err)
-					} else if n > 0 {
-						logger.Info("expired sessions reaped", "deleted", n)
-					}
-					// Drop login-throttle rows that have long since decayed to a
-					// zero backoff. Without this the table grows one row per
-					// distinct username an attacker ever sprayed.
-					if _, err := st.PruneLoginFailures(ctx, loginFailureRetention); err != nil {
-						logger.Warn("login failure cleanup failed", "err", err)
-					}
-				}
-			}
-		})
+		runBG(func() { reapWebAuthnSessions(ctx, st) })
+		runBG(func() { reapSessions(ctx, a, st, logger) })
 		// Background update check. Only meaningful for a clean tagged build —
 		// dev/dirty builds have nothing to compare against. The enabled callback
 		// resolves the live setting each cycle so an admin can toggle it at
@@ -531,11 +397,7 @@ func run() error {
 		// Env-derived SMTP and backlog defaults. The /api/admin/settings
 		// endpoints overlay app_settings rows on these so an admin can
 		// change them at runtime without restarting.
-		SMTPFallback: store.SMTPSettings{
-			Host: cfg.SMTPHost, Port: cfg.SMTPPort,
-			Username: cfg.SMTPUser, Password: cfg.SMTPPassword,
-			From: cfg.SMTPFrom, StartTLS: cfg.SMTPStartTLS,
-		},
+		SMTPFallback:                smtpFallback,
 		InitialBacklogHoursFallback: store.DefaultInitialBacklogHours,
 		PollMinIntervalFallback:     cfg.PollMinInterval,
 		// Handlers that spawn detached goroutines (initial feed refresh on
@@ -599,6 +461,176 @@ func run() error {
 		return err
 	}
 
+	shutdown(srv, &bgWG, logger)
+	logger.Info("ember stopped")
+	return nil
+}
+
+// buildAuth constructs the session authenticator: the signing key (with the
+// test-mode fallback), the cookie Secure flag and the session TTL (env, then
+// the persisted app_setting). It returns the resolved session key, which the
+// image proxy also derives its HMAC key from.
+func buildAuth(ctx context.Context, cfg config.Config, st *store.Store, logger *slog.Logger) (*auth.Auth, string, error) {
+	sessionKey := cfg.SessionKey
+	if sessionKey == "" && cfg.TestMode {
+		// Test mode falls back to a hardcoded, publicly-known signing key so
+		// e2e runs don't need a generated key. Anyone with this key can forge
+		// session cookies — so this path must NEVER be hit in production. Warn
+		// loudly; the operator should see it even at default log level.
+		sessionKey = "00000000000000000000000000000000-ember-test-mode-key"
+		logger.Warn("TEST MODE: using a hardcoded, publicly-known session signing key — " +
+			"session cookies are forgeable. Never run EMBER_TEST_MODE in production. " +
+			"Set EMBER_SESSION_KEY and unset EMBER_TEST_MODE for any real deployment.")
+	}
+	a, err := auth.New(st, sessionKey)
+	if err != nil {
+		return nil, "", fmt.Errorf("auth: %w", err)
+	}
+	// Cookie Secure flag: honor EMBER_SECURE_COOKIES (default true); test mode
+	// always forces it off for plain-HTTP e2e runs.
+	a.SecureCookies = cfg.SecureCookies
+	if cfg.TestMode {
+		a.SecureCookies = false
+	}
+	// Direct-exposure guardrail: the app serves plain HTTP and expects a
+	// TLS-terminating proxy in front. Warn loudly if it looks like it's bound
+	// to a public interface with Secure cookies on (→ browsers drop the cookie,
+	// auth breaks) and no trusted proxy configured.
+	warnDirectExposure(cfg, logger)
+	// Apply operator-configured session lifetime if EMBER_SESSION_TTL was set.
+	// Zero (cfg.SessionTTL not parsed) and out-of-range values fall through
+	// to auth.DefaultSessionTTL — SetSessionTTL returns an error rather than
+	// silently accepting bad values.
+	if cfg.SessionTTL > 0 {
+		if err := a.SetSessionTTL(cfg.SessionTTL); err != nil {
+			logger.Warn("EMBER_SESSION_TTL rejected, using default",
+				"requested", cfg.SessionTTL, "err", err,
+				"min", auth.MinSessionTTL, "max", auth.MaxSessionTTL)
+		}
+	}
+	// Admin-set session TTL persisted in app_settings overrides the env var
+	// so changes via Settings → Sessions survive a restart. Same validation
+	// as the HTTP handler — a hand-edited DB row with a 1-second TTL would
+	// be rejected here instead of silently breaking session issuance.
+	if v, _ := st.GetAppSetting(ctx, "session_ttl_seconds"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			if e := a.SetSessionTTL(time.Duration(n) * time.Second); e != nil {
+				logger.Warn("session_ttl_seconds app_setting rejected",
+					"seconds", n, "err", e,
+					"min_seconds", int64(auth.MinSessionTTL.Seconds()),
+					"max_seconds", int64(auth.MaxSessionTTL.Seconds()))
+			} else {
+				logger.Info("loaded session_ttl_seconds from app_settings", "seconds", n)
+			}
+		}
+	}
+	return a, sessionKey, nil
+}
+
+// buildSummarizer resolves the summarization backend behind a Switcher (noop in
+// test mode). It also returns the Ollama handle (nil unless Ollama is active)
+// and the env-derived fallbacks the admin endpoints re-resolve against.
+func buildSummarizer(ctx context.Context, cfg config.Config, st *store.Store, logger *slog.Logger) (*summarize.Switcher, *summarize.Ollama, api.BackendFallbacks) {
+	backendFallbacks := api.BackendFallbacks{
+		Backend:       cfg.SummaryBackend,
+		APIKey:        cfg.SummaryAPIKey,
+		OllamaBaseURL: cfg.OllamaURL,
+		OllamaModel:   cfg.OllamaModel,
+		HostedBaseURL: cfg.SummaryBaseURL,
+		HostedModel:   cfg.SummaryModel,
+	}
+	backend := &summarize.Switcher{}
+	var ollamaSum *summarize.Ollama
+	switch {
+	case cfg.TestMode:
+		logger.Warn("AI summarizer: using noop (test mode) — set EMBER_OLLAMA_URL for real summaries")
+		backend.Set(summarize.Noop{})
+	default:
+		live := api.ResolveBackend(ctx, st, backendFallbacks)
+		sum, oll := api.BuildBackend(live)
+		backend.Set(sum)
+		ollamaSum = oll
+		if oll != nil {
+			// Load any persisted generation tunables so they survive a restart.
+			// Ollama-only: they map to /api/generate's options block, which the
+			// hosted backends have no equivalent for.
+			opts := summarize.Options{}
+			if v, _ := st.GetAppSetting(ctx, "llm_temperature"); v != "" {
+				if f, err := strconv.ParseFloat(v, 64); err == nil {
+					opts.Temperature = f
+				}
+			}
+			if v, _ := st.GetAppSetting(ctx, "llm_top_p"); v != "" {
+				if f, err := strconv.ParseFloat(v, 64); err == nil {
+					opts.TopP = f
+				}
+			}
+			if v, _ := st.GetAppSetting(ctx, "llm_num_ctx"); v != "" {
+				if n, err := strconv.Atoi(v); err == nil {
+					opts.NumCtx = n
+				}
+			}
+			oll.SetOptions(opts)
+		}
+		// The API key is deliberately absent from this line and every other
+		// one: it is a paid credential and logs outlive the process.
+		logger.Info("AI summarizer configured", "backend", live.Backend,
+			"base_url", live.BaseURL, "model", live.Model, "ready", sum != nil)
+		if sum == nil {
+			logger.Warn("AI summarizer: backend selected but not usable yet — finish configuring it in Settings → Language model",
+				"backend", live.Backend)
+		}
+	}
+	if cfg.DisableSummaries {
+		logger.Info("AI summaries default to off (EMBER_DISABLE_SUMMARIES); an admin can enable them in Settings")
+	}
+	return backend, ollamaSum, backendFallbacks
+}
+
+// reapWebAuthnSessions deletes stale WebAuthn ceremony rows (created_at <
+// now-5m) every 15 minutes until ctx is done. Cheap.
+func reapWebAuthnSessions(ctx context.Context, st *store.Store) {
+	t := time.NewTicker(15 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			_ = st.CleanupWebAuthnSessions(ctx)
+		}
+	}
+}
+
+// reapSessions deletes expired sessions hourly until ctx is done. Cookies are
+// deleted lazily on access, but never-revisited rows (logged-out browsers,
+// rotated cookies) would otherwise accumulate forever.
+func reapSessions(ctx context.Context, a *auth.Auth, st *store.Store, logger *slog.Logger) {
+	t := time.NewTicker(1 * time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if n, err := a.CleanupExpiredSessions(ctx); err != nil {
+				logger.Warn("session cleanup failed", "err", err)
+			} else if n > 0 {
+				logger.Info("expired sessions reaped", "deleted", n)
+			}
+			// Drop login-throttle rows that have long since decayed to a
+			// zero backoff. Without this the table grows one row per
+			// distinct username an attacker ever sprayed.
+			if _, err := st.PruneLoginFailures(ctx, loginFailureRetention); err != nil {
+				logger.Warn("login failure cleanup failed", "err", err)
+			}
+		}
+	}
+}
+
+// shutdown drains the HTTP server, then waits for background workers to finish
+// their current iteration. Each step is bounded at 15s.
+func shutdown(srv *http.Server, bgWG *sync.WaitGroup, logger *slog.Logger) {
 	shutdownCtx, cancelSh := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancelSh()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
@@ -618,7 +650,4 @@ func run() error {
 	case <-time.After(15 * time.Second):
 		logger.Warn("background workers did not stop within timeout")
 	}
-
-	logger.Info("ember stopped")
-	return nil
 }
