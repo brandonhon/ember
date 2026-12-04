@@ -72,6 +72,7 @@ export async function logout(): Promise<void> {
     await api.logout();
   } finally {
     user.set(null);
+    resetSession();
   }
 }
 
@@ -511,6 +512,44 @@ function scheduleCountReconcile(includeFeeds: boolean): void {
     }
     void refreshSmartCounts();
   }, 1000);
+}
+
+// resetSession drops everything tied to the signed-out user so the next login
+// (possibly a different account on the same tab) starts clean: App.svelte
+// reloads `activeView` on login, so a leftover search would replay the previous
+// user's query, and their cards/badges would show until the new load landed.
+// Bumping both sequence counters makes any request still in flight for the old
+// session drop its response instead of writing it into the new one.
+export function resetSession(): void {
+  articlesLoadSeq++;
+  smartCountsSeq++;
+  if (countReconcileTimer) clearTimeout(countReconcileTimer);
+  countReconcileTimer = null;
+  reconcileFeeds = false;
+  activeView.set({ kind: "smart", view: "fresh" });
+  selectedArticleId.set(null);
+  articles.set({ items: [], loading: false, hasMore: false });
+  feeds.set([]);
+  categories.set([]);
+  boards.set([]);
+  savedSearches.set([]);
+  smartCounts.set(EMPTY_SMART_COUNTS);
+  feverAPIKey.set("");
+  updateInfo.set(null);
+  clearNewArticleBacklog();
+  clearApiCache();
+}
+
+// The service worker (public/sw.js) keeps network-first copies of
+// /api/articles* and /api/feeds* in its `<version>-api` cache for offline
+// reading. Those are per-user responses, so drop them when the session ends.
+function clearApiCache(): void {
+  const c = globalThis.caches;
+  if (!c) return;
+  void c
+    .keys()
+    .then((keys) => Promise.all(keys.filter((k) => k.endsWith("-api")).map((k) => c.delete(k))))
+    .catch(() => {});
 }
 
 // Read/star toggles update the local list optimistically so the UI feels snappy.

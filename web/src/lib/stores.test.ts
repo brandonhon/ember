@@ -7,9 +7,12 @@ import {
   feeds,
   loadArticles,
   loadMore,
+  logout,
   newArticleCount,
   pollForNewArticles,
   refreshSmartCounts,
+  resetSession,
+  selectedArticleId,
   setRead,
   smartCounts,
   toggleStar,
@@ -536,5 +539,64 @@ describe("setRead count accuracy", () => {
     await setRead([10], true);
     expect(get(smartCounts).unread).toBeUndefined();
     expect(get(totalUnread)).toBe(4);
+  });
+});
+
+describe("logout / resetSession", () => {
+  it("logout clears the previous user's view, list, selection, sidebar and counts", async () => {
+    user.set({ id: 1, username: "a" } as never);
+    activeView.set({ kind: "search", query: "private query" });
+    articles.set({ items: [article({ id: 9 })], loading: false, hasMore: true, cursor: { pub: 1, id: 9 } });
+    selectedArticleId.set(9);
+    feeds.set([feedRow()]);
+    smartCounts.set({ fresh: 3, starred: 2, later: 1, shared: 0, pending_summary: 0, unread: 7, unread_by_category: { 1: 7 } });
+    newArticleCount.set(4);
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await logout();
+    expect(get(user)).toBeNull();
+    expect(get(activeView)).toEqual({ kind: "smart", view: "fresh" });
+    expect(get(articles).items).toEqual([]);
+    expect(get(articles).hasMore).toBe(false);
+    expect(get(selectedArticleId)).toBeNull();
+    expect(get(feeds)).toEqual([]);
+    expect(get(smartCounts).unread).toBe(0);
+    expect(get(smartCounts).starred).toBe(0);
+    expect(get(newArticleCount)).toBe(0);
+  });
+
+  it("drops a list load that was in flight when the session ended", async () => {
+    let resolve!: (r: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolve = r)));
+    const p = loadArticles({ kind: "feed", id: 1 });
+    resetSession();
+    resolve(envelope([article({ id: 9 })]));
+    await p;
+    expect(get(articles).items).toEqual([]);
+  });
+
+  it("drops a smart-count fetch that was in flight when the session ended", async () => {
+    let resolve!: (r: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolve = r)));
+    const p = refreshSmartCounts();
+    resetSession();
+    resolve(envelope({ fresh: 5, starred: 5, later: 5, shared: 5, pending_summary: 0, unread: 5, unread_by_category: {} }));
+    await p;
+    expect(get(smartCounts).unread).toBe(0);
+  });
+
+  it("deletes the service worker's API cache so the next user can't read it offline", async () => {
+    const deleted: string[] = [];
+    const cachesStub = {
+      keys: vi.fn(async () => ["ember-v3-shell", "ember-v3-assets", "ember-v3-api"]),
+      delete: vi.fn(async (k: string) => { deleted.push(k); return true; }),
+    };
+    vi.stubGlobal("caches", cachesStub);
+    try {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+      await logout();
+      await vi.waitFor(() => expect(deleted).toEqual(["ember-v3-api"]));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
