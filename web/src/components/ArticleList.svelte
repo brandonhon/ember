@@ -228,6 +228,14 @@
     // visible winner is marked read (the suppressor only hides unread copies).
     if (ids.length > 0) await setRead(ids, true, true);
 
+    // The user switched views while the request was in flight: the list now
+    // belongs to the new view, so refilling `v` would show the old view's
+    // cards under the new header. Only the badges still need reconciling.
+    if (get(activeView) !== v) {
+      await refreshSidebar();
+      return;
+    }
+
     // Fresh and All Unread list ONLY unread articles, so the just-read cards no
     // longer belong — reload the view so they drop out and the next batch of
     // unread pages in from the top. The other views deliberately keep the
@@ -884,51 +892,4 @@
     font-family: var(--font-display);
   }
   .empty.error { color: #b91c1c; }
-
-  .onboarding {
-    margin: 40px 20px 0;
-    padding: 28px 24px;
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    text-align: center;
-  }
-  .onboarding h2 {
-    font-family: var(--font-display);
-    font-weight: 500;
-    font-size: 22px;
-    margin: 0 0 8px;
-    color: var(--ink);
-  }
-  .onboarding p {
-    color: var(--ink-soft);
-    font-size: 13.5px;
-    margin: 0 0 18px;
-    line-height: 1.5;
-  }
-  .onboarding-actions { display: flex; gap: 8px; justify-content: center; margin-bottom: 14px; }
-  .onboarding-actions a {
-    padding: 8px 16px;
-    border-radius: 8px;
-    font-family: var(--font-ui);
-    font-size: 13px;
-    font-weight: 600;
-    text-decoration: none;
-  }
-  .onboarding-actions a.primary {
-    background: var(--ember);
-    color: #fff;
-  }
-  .onboarding-actions a.primary:hover { background: var(--ember-soft); }
-  .onboarding-actions a.ghost {
-    background: transparent;
-    color: var(--ink);
-    border: 1px solid var(--line);
-  }
-  .onboarding-actions a.ghost:hover { background: var(--line-soft); }
-  .onboarding-hint {
-    font-size: 12px;
-    color: var(--ink-faint);
-    margin: 0;
-  }
 </style>

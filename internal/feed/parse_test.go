@@ -2,6 +2,7 @@ package feed
 
 import (
 	"context"
+	"html"
 	"os"
 	"strings"
 	"testing"
@@ -206,5 +207,28 @@ func TestContentHash_Deterministic(t *testing.T) {
 	c := ContentHash("https://x", "t", "body 2")
 	if a == c {
 		t.Errorf("ContentHash collision")
+	}
+}
+
+// The channel <link> becomes the feed's SiteURL, which the Fever API and
+// OPML export hand on and the UI renders as a link, so non-web schemes
+// must be dropped while relative links still resolve against the feed URL.
+func TestParse_SiteURLDropsNonWebSchemes(t *testing.T) {
+	for _, tc := range []struct{ link, want string }{
+		{"javascript:alert(1)", ""},
+		{" JavaScript:alert(1)", ""},
+		{"data:text/html,<script>alert(1)</script>", ""},
+		{"/", "https://example.com/"},
+		{"https://example.com/home", "https://example.com/home"},
+	} {
+		body := []byte(`<?xml version="1.0"?><rss version="2.0"><channel><title>t</title><link>` +
+			html.EscapeString(tc.link) + `</link></channel></rss>`)
+		res, err := Parse(context.Background(), 1, body, "https://example.com/feed.xml")
+		if err != nil {
+			t.Fatalf("%q: %v", tc.link, err)
+		}
+		if res.SiteURL != tc.want {
+			t.Errorf("link %q: SiteURL = %q, want %q", tc.link, res.SiteURL, tc.want)
+		}
 	}
 }

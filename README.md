@@ -181,7 +181,7 @@ Stored in the `app_settings` KV; persist across restarts:
 - OPML export schedule (off | weekly | monthly)
 - Session cookie TTL (overrides `EMBER_SESSION_TTL`)
 - SMTP relay (host / port / user / password / from / STARTTLS) for the daily digest
-- Initial feed-backlog window (default 48h)
+- Initial feed-backlog window (default 24h, capped at the 1-week retention)
 
 ## Local development
 
@@ -189,6 +189,7 @@ Stored in the `app_settings` KV; persist across restarts:
 make web-install     # one-time
 make test            # go tests
 make web-test        # vitest
+(cd web && npm run test:coverage)  # vitest with a coverage report (web/coverage/)
 make embed           # build SPA + copy to internal/web/dist
 make build           # produce ./bin/ember
 EMBER_TEST_MODE=1 ./bin/ember   # listens on :8080 with the noop summarizer
@@ -203,7 +204,7 @@ EMBER_TEST_MODE=1 ./bin/ember   # in another terminal
 
 ## Mobile clients
 
-Reeder, FeedMe, and other Fever-compatible apps can connect via `/fever`. Ember issues each user a random per-user API key rather than the spec's `md5("user:pass")` (passwords are stored only as argon2id hashes, and a derived key would be guessable). Copy the **Fever URL** and **API key** from **Settings → Mobile clients** into the app; the same key is returned as `fever_api_key` by `GET /api/me`.
+Reeder, FeedMe, and other Fever-compatible apps can connect via `/fever`. Ember issues each user a random per-user API key rather than the spec's `md5("user:pass")` (passwords are stored only as argon2id hashes, and a derived key would be guessable). Copy the **Fever URL** and **API key** from **Settings → Mobile clients** into the app; the same key is returned as `fever_api_key` by `GET /api/me`. The key is replaced whenever your password changes, and **Rotate API key** on the same page issues a new one on demand; re-enter it in your apps afterwards.
 
 ## E2E
 

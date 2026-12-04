@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/brandonhon/ember/internal/auth"
 	"github.com/brandonhon/ember/internal/store"
@@ -58,7 +59,8 @@ func (d *Dependencies) handleAddArticleTag(w http.ResponseWriter, r *http.Reques
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if req.Tag == "" {
+	// TrimSpace: a whitespace-only tag normalizes to nothing in the store.
+	if strings.TrimSpace(req.Tag) == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "tag required")
 		return
 	}

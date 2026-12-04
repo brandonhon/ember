@@ -26,22 +26,11 @@ func (s *Store) CreateSavedSearch(ctx context.Context, ss models.SavedSearch) (m
 
 // ListSavedSearches returns all saved searches for the user, ordered by name.
 func (s *Store) ListSavedSearches(ctx context.Context, userID int64) ([]models.SavedSearch, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id, user_id, name, query, created_at FROM saved_searches WHERE user_id = ? ORDER BY name`,
-		userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []models.SavedSearch
-	for rows.Next() {
+	return queryAll(ctx, s.DB, func(r scannable) (models.SavedSearch, error) {
 		var ss models.SavedSearch
-		if err := rows.Scan(&ss.ID, &ss.UserID, &ss.Name, &ss.Query, &ss.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, ss)
-	}
-	return out, rows.Err()
+		err := r.Scan(&ss.ID, &ss.UserID, &ss.Name, &ss.Query, &ss.CreatedAt)
+		return ss, err
+	}, `SELECT id, user_id, name, query, created_at FROM saved_searches WHERE user_id = ? ORDER BY name`, userID)
 }
 
 // DeleteSavedSearch removes a saved search, scoped to the user.

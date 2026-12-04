@@ -17,7 +17,7 @@ export interface KeyEvent {
   metaKey?: boolean;
   altKey?: boolean;
   shiftKey?: boolean;
-  target?: { tagName?: string };
+  target?: { tagName?: string; isContentEditable?: boolean };
 }
 
 const TYPING_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
@@ -28,7 +28,7 @@ const TYPING_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 export function shortcutFor(e: KeyEvent): ShortcutAction | null {
   if (e.ctrlKey || e.metaKey || e.altKey) return null;
   const tag = e.target?.tagName?.toUpperCase() ?? "";
-  if (TYPING_TAGS.has(tag)) {
+  if (TYPING_TAGS.has(tag) || e.target?.isContentEditable) {
     // Allow Escape to bubble (caller's responsibility), no shortcut action.
     return null;
   }
@@ -59,13 +59,17 @@ export function attach(
   handle: (action: ShortcutAction, e: KeyboardEvent) => void,
 ): () => void {
   const listener = (e: KeyboardEvent) => {
+    // Every modal (Settings, ConfirmDialog, Share, ...) is an aria-modal
+    // dialog; while one is open its keys belong to it, not to the list
+    // behind it (e.g. `m`/`s` would mutate the hidden selected article).
+    if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
     const act = shortcutFor({
       key: e.key,
       ctrlKey: e.ctrlKey,
       metaKey: e.metaKey,
       altKey: e.altKey,
       shiftKey: e.shiftKey,
-      target: e.target as { tagName?: string },
+      target: e.target as { tagName?: string; isContentEditable?: boolean },
     });
     if (act) {
       e.preventDefault();

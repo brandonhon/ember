@@ -33,26 +33,17 @@ func (s *Store) FeverItemIDs(ctx context.Context, userID int64, flag string) ([]
 	if flag == "saved" {
 		cond = "IFNULL(st.is_starred,0) = 1"
 	}
-	rows, err := s.DB.QueryContext(ctx, fmt.Sprintf(`
+	out, err := queryColumn[int64](ctx, s.DB, fmt.Sprintf(`
 SELECT a.id
 FROM articles a
 JOIN subscriptions sub ON sub.feed_id = a.feed_id AND sub.user_id = ? AND sub.muted = 0
 LEFT JOIN article_state st ON st.article_id = a.id AND st.user_id = ?
 WHERE %s
 ORDER BY a.id ASC`, cond), userID, userID)
-	if err != nil {
-		return nil, err
+	if out == nil {
+		out = []int64{} // never nil, matching FeverItems
 	}
-	defer rows.Close()
-	out := []int64{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
+	return out, err
 }
 
 // FeverItemQuery selects a page of Fever items. The mode is chosen in priority
@@ -102,24 +93,19 @@ LEFT JOIN article_state st ON st.article_id = a.id AND st.user_id = ?`
 	query += "\nLIMIT ?"
 	args = append(args, q.Limit)
 
-	rows, err := s.DB.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []models.ArticleView{}
-	for rows.Next() {
+	out, err := queryAll(ctx, s.DB, func(r scannable) (models.ArticleView, error) {
 		var v models.ArticleView
 		var ir, is int
-		if err := rows.Scan(&v.ID, &v.FeedID, &v.URL, &v.Title, &v.Author,
-			&v.ContentHTML, &v.PublishedAt, &ir, &is); err != nil {
-			return nil, err
-		}
+		err := r.Scan(&v.ID, &v.FeedID, &v.URL, &v.Title, &v.Author,
+			&v.ContentHTML, &v.PublishedAt, &ir, &is)
 		v.IsRead = ir == 1
 		v.IsStarred = is == 1
-		out = append(out, v)
+		return v, err
+	}, query, args...)
+	if out == nil {
+		out = []models.ArticleView{}
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 // FeverTotalItems returns the total number of items stored for the user across
@@ -135,4 +121,33 @@ FROM articles a
 JOIN subscriptions sub ON sub.feed_id = a.feed_id AND sub.user_id = ? AND sub.muted = 0`,
 		userID).Scan(&n)
 	return n, err
+}
+
+// FeverMarkRead implements Fever's mark=feed / mark=group as=read: every unread
+// item published at or before `before` (Fever's created_on_time) is marked
+// read. feedID > 0 scopes to one feed, categoryID > 0 to one group; both 0 is
+// Fever's group 0 ("Kindling", everything). Same non-muted, non-deduped scope
+// as FeverItemIDs, so it clears exactly the ids the client was shown.
+func (s *Store) FeverMarkRead(ctx context.Context, userID, feedID, categoryID, before int64) error {
+	q := `
+INSERT INTO article_state (user_id, article_id, is_read, read_at)
+SELECT ?, a.id, 1, ?
+FROM articles a
+JOIN subscriptions sub ON sub.feed_id = a.feed_id AND sub.user_id = ? AND sub.muted = 0
+LEFT JOIN article_state st ON st.article_id = a.id AND st.user_id = ?
+WHERE IFNULL(st.is_read,0) = 0 AND IFNULL(a.published_at,0) <= ?`
+	args := []any{userID, s.nowUnix(), userID, userID, before}
+	if feedID > 0 {
+		q += " AND a.feed_id = ?"
+		args = append(args, feedID)
+	}
+	if categoryID > 0 {
+		q += " AND sub.category_id = ?"
+		args = append(args, categoryID)
+	}
+	q += `
+ON CONFLICT(user_id, article_id) DO UPDATE SET is_read = 1, read_at = excluded.read_at
+WHERE article_state.is_read = 0`
+	_, err := s.DB.ExecContext(ctx, q, args...)
+	return err
 }

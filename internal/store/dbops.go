@@ -200,7 +200,7 @@ type CleanupStats struct {
 
 // Cleanup removes articles older than `olderThan` (counting from
 // published_at, falling back to fetched_at) that are NOT starred, in a board,
-// or in a user's "read later" list. After deletion runs VACUUM to compact
+// in a user's "read later" list, shared, or tagged. After deletion runs VACUUM to compact
 // the file. Returns the count + bytes reclaimed.
 func (s *Store) Cleanup(ctx context.Context, olderThan time.Duration) (CleanupStats, error) {
 	// A non-positive olderThan (e.g. an overflowed day count from a caller)
@@ -226,6 +226,7 @@ func (s *Store) Cleanup(ctx context.Context, olderThan time.Duration) (CleanupSt
 		  AND id NOT IN (SELECT article_id FROM article_state WHERE is_later = 1)
 		  AND id NOT IN (SELECT article_id FROM board_articles)
 		  AND id NOT IN (SELECT article_id FROM shares)
+		  AND id NOT IN (SELECT article_id FROM article_tags)
 	`, cutoff)
 	if err != nil {
 		return CleanupStats{}, fmt.Errorf("cleanup delete: %w", err)

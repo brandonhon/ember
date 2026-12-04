@@ -152,6 +152,47 @@ describe("Sidebar feed menu — AI summary opt-out", () => {
   });
 });
 
+// withRefresh: a menu action refreshes the sidebar after the mutation, reloads
+// the article list only when asked, and logs (rather than throws) a failure.
+describe("Sidebar menu action refresh", () => {
+  it("mute refreshes the sidebar but not the article list", async () => {
+    const { container, findByTestId } = render(Sidebar);
+    await openFeedMenu(container);
+    await fireEvent.click(await findByTestId("feed-mute-1"));
+
+    await vi.waitFor(() => {
+      const all = calls();
+      const patchAt = all.findIndex(([m, u]) => m === "PATCH" && u.includes("/api/feeds/7"));
+      expect(patchAt, `no PATCH; saw ${JSON.stringify(all)}`).toBeGreaterThanOrEqual(0);
+      expect(all.slice(patchAt + 1).some(([m, u]) => m === "GET" && u.endsWith("/api/feeds"))).toBe(true);
+    });
+    expect(calls().some(([m, u]) => m === "GET" && u.includes("/api/articles"))).toBe(false);
+  });
+
+  it("logs a failed mutation under its label and skips the refresh", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    fetchMock.mockImplementation((_input: RequestInfo | URL, init?: RequestInit) =>
+      Promise.resolve(
+        init?.method === "PATCH"
+          ? new Response(JSON.stringify({ error: { code: "x", message: "nope" } }), {
+              status: 500,
+              headers: { "Content-Type": "application/json" },
+            })
+          : envelope([]),
+      ),
+    );
+    const { container, findByTestId } = render(Sidebar);
+    await openFeedMenu(container);
+    await fireEvent.click(await findByTestId("feed-mute-1"));
+
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledWith("toggleMute", expect.anything()));
+    const all = calls();
+    const patchAt = all.findIndex(([m]) => m === "PATCH");
+    expect(all.slice(patchAt + 1)).toEqual([]);
+    logged.mockRestore();
+  });
+});
+
 // The pending-summary count is a plain "articles with no summary_model" tally;
 // it is non-zero on any server that ingested articles before summaries were
 // turned off. With no summarizer running there is no worker to drain it, so

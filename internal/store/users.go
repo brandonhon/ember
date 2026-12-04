@@ -83,22 +83,9 @@ func (s *Store) GetUserByFeverToken(ctx context.Context, token string) (models.U
 
 // ListUsers returns all users ordered by id.
 func (s *Store) ListUsers(ctx context.Context) ([]models.User, error) {
-	rows, err := s.DB.QueryContext(ctx, `
+	return queryAll(ctx, s.DB, scanUser, `
 		SELECT id, username, IFNULL(email,''), password_hash, is_admin, settings_json, IFNULL(fever_token,''), created_at
 		FROM users ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []models.User
-	for rows.Next() {
-		u, err := scanUser(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, u)
-	}
-	return out, rows.Err()
 }
 
 // PublicUser is the non-secret projection of a user. It deliberately excludes
@@ -117,24 +104,15 @@ type PublicUser struct {
 // id. Backs the /api/users endpoint; the non-admin caller path projects this
 // down further to id+username.
 func (s *Store) ListUsersPublic(ctx context.Context) ([]PublicUser, error) {
-	rows, err := s.DB.QueryContext(ctx, `
-		SELECT id, username, IFNULL(email,''), is_admin, created_at
-		FROM users ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []PublicUser
-	for rows.Next() {
+	return queryAll(ctx, s.DB, func(r scannable) (PublicUser, error) {
 		var u PublicUser
 		var isAdmin int
-		if err := rows.Scan(&u.ID, &u.Username, &u.Email, &isAdmin, &u.CreatedAt); err != nil {
-			return nil, err
-		}
+		err := r.Scan(&u.ID, &u.Username, &u.Email, &isAdmin, &u.CreatedAt)
 		u.IsAdmin = isAdmin == 1
-		out = append(out, u)
-	}
-	return out, rows.Err()
+		return u, err
+	}, `
+		SELECT id, username, IFNULL(email,''), is_admin, created_at
+		FROM users ORDER BY id`)
 }
 
 // CountUsers returns the number of users (used by first-run bootstrap).
@@ -195,7 +173,8 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, patch UpdateUserPatch)
 // rows (subscriptions, sessions, state, tags, boards, filters, passkeys,
 // saved_searches, categories, user_digests). A subsequent sweep drops any
 // feeds that the deleted user was the sole subscriber to — the cascade on
-// subscriptions bypasses the refcount-and-drop logic in Unsubscribe.
+// subscriptions bypasses the refcount-and-drop logic in Unsubscribe — unless
+// one of their articles is still shared to someone (see orphanFeedWhere).
 func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -211,10 +190,7 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM feeds
-		WHERE id NOT IN (SELECT DISTINCT feed_id FROM subscriptions)
-	`); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM feeds WHERE `+orphanFeedWhere); err != nil {
 		return err
 	}
 	return tx.Commit()

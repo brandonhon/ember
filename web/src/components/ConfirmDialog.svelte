@@ -25,7 +25,9 @@
 
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape") onCancel();
-    if (e.key === "Enter") onConfirm();
+    // Enter on a focused button already activates that button (Cancel included),
+    // so only treat Enter as "confirm" elsewhere, and never while busy.
+    if (e.key === "Enter" && !busy && !(e.target instanceof HTMLButtonElement)) onConfirm();
   }
 </script>
 

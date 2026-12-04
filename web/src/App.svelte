@@ -21,6 +21,7 @@
     summariesEnabled,
     newArticleCount,
     branding,
+    resetSession,
   } from "./lib/stores";
   import { attach, type ShortcutAction } from "./lib/keyboard";
   import { renderFaviconWithDot } from "./lib/favicon";
@@ -111,6 +112,7 @@
 
   function onUnauthorized() {
     user.set(null);
+    resetSession();
   }
   function onOpenSettingsEvent() {
     showSettings = true;

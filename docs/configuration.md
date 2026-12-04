@@ -1,3 +1,7 @@
+---
+description: "Reference for Ember's environment variables and runtime admin settings: required and optional vars, summarization backends, Docker Compose and reverse proxy."
+---
+
 # Configuration
 
 Ember reads configuration from environment variables at startup. A handful of settings can also be changed at runtime via the admin UI and persist in the `app_settings` table.
@@ -190,8 +194,11 @@ Its **Keep** prunes old exports the same way.
 ### Time windows, retention, and counts
 
 Ember keeps articles for a **fixed rolling 1-week (168h) retention window**, then prunes
-them automatically (a daily delete-only sweep). Starred, Read-Later, board-pinned, and
-shared articles are exempt and kept indefinitely. This retention window is **not**
+them automatically (a daily delete-only sweep). Starred, Read-Later, board-pinned, tagged,
+and shared articles are exempt and kept indefinitely. Unsubscribing never takes a shared
+article away from its recipient: when the last subscriber leaves a feed, the feed is kept
+(no longer polled) while any of its articles is shared, and removed by the daily sweep once
+nothing is. This retention window is **not**
 configurable — it's the hard ceiling for the two settings below, because you can't surface
 what's already been pruned.
 

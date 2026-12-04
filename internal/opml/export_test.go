@@ -251,3 +251,35 @@ func TestExportFilename_ExtensionIsLiteralAtEveryHour(t *testing.T) {
 		}
 	}
 }
+
+// htmlUrl is stored as the feed's SiteURL and rendered as a link (and
+// re-exported), so non-web schemes from an imported OPML must be dropped.
+func TestImport_DropsNonWebHTMLURL(t *testing.T) {
+	st := store.NewTest(t)
+	ctx := context.Background()
+	uid := seedUser(t, st, "alice")
+	doc := `<?xml version="1.0"?><opml version="2.0"><body>
+	  <outline type="rss" title="evil" xmlUrl="https://evil.test/rss" htmlUrl="javascript:alert(1)"/>
+	  <outline type="rss" title="good" xmlUrl="https://good.test/rss" htmlUrl="https://good.test/"/>
+	</body></opml>`
+	if _, err := NewService(st).Import(ctx, uid, strings.NewReader(doc)); err != nil {
+		t.Fatal(err)
+	}
+	feeds, err := st.ListFeedsForUser(ctx, uid, 0, false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range feeds {
+		got[f.URL] = f.SiteURL
+	}
+	if len(got) != 2 {
+		t.Fatalf("imported %d feeds, want 2: %v", len(got), got)
+	}
+	if s := got["https://evil.test/rss"]; s != "" {
+		t.Errorf("javascript: htmlUrl stored as SiteURL %q", s)
+	}
+	if s := got["https://good.test/rss"]; s != "https://good.test/" {
+		t.Errorf("valid htmlUrl SiteURL = %q, want https://good.test/", s)
+	}
+}

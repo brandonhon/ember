@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import type { Filter, FilterMatch } from "../lib/types";
   import { api, ApiError } from "../lib/api";
+  import { errMessage } from "../lib/action.svelte";
   import { DEMO, notifyDemoBlocked } from "../demo/demo";
   import { boards, feeds } from "../lib/stores";
 
@@ -81,7 +82,7 @@
       previewCount = res.data?.count ?? 0;
     } catch (e) {
       if (stale()) return;
-      previewErr = e instanceof ApiError ? e.message : String(e);
+      previewErr = errMessage(e);
     } finally {
       previewBusy = false;
     }
@@ -104,7 +105,7 @@
       a.click();
       URL.revokeObjectURL(url);
     } catch (e) {
-      error = e instanceof ApiError ? e.message : String(e);
+      error = errMessage(e);
     }
   }
   async function onImportPick(e: Event) {
@@ -134,7 +135,7 @@
       const res = await api.listFilters();
       filters = res.data ?? [];
     } catch (e) {
-      error = e instanceof ApiError ? e.message : String(e);
+      error = errMessage(e);
     } finally {
       loading = false;
     }
@@ -190,7 +191,7 @@
       draft = emptyDraft();
       await refresh();
     } catch (e) {
-      error = e instanceof ApiError ? e.message : String(e);
+      error = errMessage(e);
     }
   }
 
@@ -199,7 +200,7 @@
       await api.deleteFilter(id);
       await refresh();
     } catch (e) {
-      error = e instanceof ApiError ? e.message : String(e);
+      error = errMessage(e);
     }
   }
 
@@ -208,7 +209,7 @@
       await api.updateFilter(f.id, { enabled: !f.enabled });
       await refresh();
     } catch (e) {
-      error = e instanceof ApiError ? e.message : String(e);
+      error = errMessage(e);
     }
   }
 
@@ -470,7 +471,7 @@
     gap: 0.4rem;
     color: var(--muted);
   }
-  input[type="text"], input:not([type]), input[type="url"], select {
+  input:not([type]), select {
     padding: 0.4rem 0.5rem;
     border: 1px solid var(--border);
     border-radius: 4px;
