@@ -65,3 +65,32 @@ func TestBackfillClusters_TerminatesOnUnfingerprintableTitles(t *testing.T) {
 		t.Errorf("rows = %d, want 4", n)
 	}
 }
+
+// A source id the caller can't see must not sweep its siblings: otherwise a
+// user could probe foreign article ids and learn (by which of their own
+// articles flip to read) what title or URL each one carries.
+func TestMarkReadWithSiblings_IgnoresForeignSource(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	alice, _ := s.CreateUser(ctx, models.User{Username: "alice", PasswordHash: "h"})
+	fa, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://a.test/feed", Title: "A"})
+	fb, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://b.test/feed", Title: "B"})
+	_, _ = s.Subscribe(ctx, models.Subscription{UserID: alice.ID, FeedID: fa.ID})
+	const title = "Central bank raises interest rates again"
+	own, _, _ := s.UpsertArticle(ctx, models.Article{
+		FeedID: fa.ID, GUID: "own", Title: title, ContentHash: "own", PublishedAt: 1000,
+	})
+	foreign, _, _ := s.UpsertArticle(ctx, models.Article{
+		FeedID: fb.ID, GUID: "foreign", Title: title, ContentHash: "foreign", PublishedAt: 1000,
+	})
+	if err := s.MarkReadWithSiblings(ctx, alice.ID, []int64{foreign.ID}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.GetState(ctx, alice.ID, own.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.IsRead {
+		t.Error("own article flipped read via a foreign source id")
+	}
+}
