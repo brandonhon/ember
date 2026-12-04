@@ -289,3 +289,65 @@ func TestListInstalled_ErrorPaths(t *testing.T) {
 		t.Error("malformed JSON accepted")
 	}
 }
+
+// ListInstalled issues a body-less GET /api/tags and maps Ollama's fields; a
+// non-200 reports only the status (no body snippet, unlike Delete/Pull).
+func TestListInstalled_RequestShapeAndParse(t *testing.T) {
+	var method, path, ctype, body atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		method.Store(r.Method)
+		path.Store(r.URL.Path)
+		ctype.Store(r.Header.Get("Content-Type"))
+		body.Store(string(b))
+		_, _ = io.WriteString(w, `{"models":[{"name":"llama3","size":42,"modified_at":"2026-01-02T03:04:05Z"},{"name":"qwen"}]}`)
+	}))
+	defer srv.Close()
+	o := NewOllama(srv.URL, "m")
+	got, err := o.ListInstalled(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []InstalledModel{{Name: "llama3", SizeBytes: 42, ModifiedAt: "2026-01-02T03:04:05Z"}, {Name: "qwen"}}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("models = %+v, want %+v", got, want)
+	}
+	if str(method) != http.MethodGet || str(path) != "/api/tags" || str(ctype) != "" || str(body) != "" {
+		t.Errorf("request = %s %s ctype=%q body=%q, want GET /api/tags with no body or Content-Type",
+			str(method), str(path), str(ctype), str(body))
+	}
+
+	bad, _ := fakeOllama(t, http.StatusInternalServerError, `boom`)
+	if _, err := bad.ListInstalled(context.Background()); err == nil || err.Error() != "summarize: ollama tags status 500" {
+		t.Errorf("err = %v, want exactly \"summarize: ollama tags status 500\"", err)
+	}
+	if _, err := (&Ollama{}).ListInstalled(context.Background()); err == nil || err.Error() != "summarize: ollama url not configured" {
+		t.Errorf("empty base URL err = %v", err)
+	}
+}
+
+// Delete and Pull send their JSON payload with a JSON Content-Type and report
+// the same not-configured error as ListInstalled.
+func TestDeleteAndPull_ContentTypeAndNotConfigured(t *testing.T) {
+	var ctype atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctype.Store(r.Header.Get("Content-Type"))
+	}))
+	defer srv.Close()
+	o := NewOllama(srv.URL, "m")
+	for name, call := range map[string]func(*Ollama) error{
+		"delete": func(o *Ollama) error { return o.Delete(context.Background(), "x") },
+		"pull":   func(o *Ollama) error { return o.Pull(context.Background(), "x") },
+	} {
+		ctype.Store("")
+		if err := call(o); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if str(ctype) != "application/json" {
+			t.Errorf("%s Content-Type = %q, want application/json", name, str(ctype))
+		}
+		if err := call(&Ollama{}); err == nil || err.Error() != "summarize: ollama url not configured" {
+			t.Errorf("%s empty base URL err = %v", name, err)
+		}
+	}
+}
