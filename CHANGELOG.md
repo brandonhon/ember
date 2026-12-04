@@ -38,6 +38,27 @@ them.
   second person signing in on the same tab briefly saw the first user's view
   and could re-run their search.
 
+- **Login can no longer be forged from another website.** The JSON API now
+  requires `Content-Type: application/json` and answers anything else with
+  `415`. Before, a cross-site HTML form could submit a JSON-shaped body to the
+  login endpoint and sign a visitor into an attacker's account. Scripts that
+  call the API with `curl -d` must add `-H 'Content-Type: application/json'`.
+- Marking an article read "with its duplicates" now ignores article ids you
+  can't see. Sending another user's article id could reveal whether one of
+  your own articles had the same title or link.
+- Editing a feed's URL now checks that the subscription is yours before
+  fetching anything. Another user's id used to trigger an outbound fetch and
+  leave behind a stray feed that was polled forever.
+- Push notifications now stop after 10 redirects and time out after 30
+  seconds; a self-redirecting endpoint kept the server fetching indefinitely.
+- The outbound-request guard now also blocks multicast, reserved (`240.0.0.0/4`,
+  `198.18.0.0/15`) and IPv6 translation/tunnel ranges (`64:ff9b:1::/48`,
+  SIIT, Teredo, `ff00::/8`).
+- A feed's or OPML file's site link is dropped unless it is `http(s)`, so a
+  `javascript:` link can't reach Fever clients or an OPML export.
+- Digest email delivery now times out (30 s to connect, 2 min per message)
+  instead of hanging on a relay that stops responding.
+
 ### Fixed
 
 - Unsubscribing no longer deletes articles you shared with someone. When the
@@ -57,6 +78,39 @@ them.
 - Fever clients' **mark feed as read** and **mark group as read** now work;
   they returned success without changing anything, so the items came back
   unread on the next sync.
+
+- **Tagged articles now survive the 7-day prune and the admin cleanup**, like
+  starred, Read Later, board-pinned and shared articles.
+- `POST /api/articles/mark-all-read` with a view it doesn't support (such as
+  `starred`) now returns `400` instead of marking every article read. The web
+  app never sent one.
+- Fever **mark feed/group as read** requires the `before` timestamp the Fever
+  spec defines; a request without it changes nothing.
+- The `initial_backlog_hours` setting is now limited to the 7-day retention
+  window; a huge value overflowed and made every new feed's first fetch drop
+  all its articles.
+- Filtering the list by tag is no longer case-sensitive (`?tag=AI` finds
+  `ai`); a tag that is only whitespace is rejected; editing an unknown filter
+  with an empty change returns "not found"; search results with equal scores
+  keep a stable order across pages.
+- Pressing Enter while **Cancel** has focus in a confirmation dialog no longer
+  confirms the action, and Enter can't run it a second time while it's still
+  working.
+- Web app timing fixes: **Mark all read** no longer reloads the view you just
+  left; the Starred and Read Later counts no longer jump back to an old value;
+  the background check for new articles no longer undoes a star or read change
+  you just made; a tag added just before switching articles no longer shows on
+  the next one; search-box **Load more** no longer appends results for an
+  earlier query.
+- If loading a view fails, the list now empties instead of showing the
+  previous view's articles under the new heading.
+- Keyboard shortcuts no longer act on the article behind an open dialog.
+
+### Changed
+
+- The web app's JavaScript is 60% smaller (749 KB → 302 KB, 213 KB → 86 KB
+  gzipped): the public demo's sample data no longer ships in the regular
+  build.
 
 ## [0.9.10] - 2026-11-30
 
