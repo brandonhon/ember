@@ -34,16 +34,22 @@ them.
   reaches the Ember binary or container image.
 - **The public live demo is no longer indexed by search engines.** Its build
   now carries `noindex`; the app you self-host is unchanged.
-- Bumped runtime dependencies: `modernc.org/sqlite` 1.61.1 → 1.62.0,
-  `pressly/goose` 3.29.0 → 3.30.1 (the schema-migration runner),
+- Bumped runtime dependencies: `modernc.org/sqlite` 1.61.1 → 1.63.0,
+  `pressly/goose` 3.29.0 → 3.30.2 (the schema-migration runner),
   `emersion/go-smtp` 0.25.1 → 0.26.0, `golang.org/x/crypto` 0.58.0 → 0.59.0,
   `golang.org/x/mod` 0.42.0 → 0.43.0 and `golang.org/x/net` 0.62.0 → 0.63.0
-  (HTTP/2 fixes). The web UI moved to Svelte 5.59.1. Web tooling moved to
-  Vite 8.3.8, jsdom 31.0.1, Playwright 1.65.1, Vitest 5.1.1 and
+  (HTTP/2 fixes). The web UI moved to Svelte 5.59.2. Web tooling moved to
+  Vite 8.4.0, jsdom 31.0.1, Playwright 1.65.1, Vitest 5.1.2,
+  `@sveltejs/vite-plugin-svelte` 7.3.2, `@axe-core/playwright` 4.14.1 and
   `@testing-library/jest-dom` 8.0.0 (dev-only, not bundled into the Ember
   binary).
 - The `node:26-alpine` base image (the stage that builds the web UI) moved to
   its current digest, still a multi-arch index covering amd64 and arm64.
+- Bumped pinned actions: `github/codeql-action` 4.39.1 → 4.39.5 (all three of
+  `init`, `autobuild` and `analyze` to the same commit), `actions/setup-go`
+  7.0.0 → 7.1.0 and `actions/download-artifact` 8.0.1 → 8.0.2; the website
+  build's image tool `sharp` moved 0.34.5 → 0.35.5. Build infrastructure
+  only — none of them reaches the released binaries or container image.
 
 ## [0.9.9] - 2026-11-16
 
