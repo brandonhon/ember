@@ -323,22 +323,24 @@ func (s *Store) PutSMTPSettings(ctx context.Context, u SMTPUpdate) error {
 // ResolveBacklogHours returns the effective initial-ingest backlog window in
 // hours. The DB row wins if set; otherwise the env-derived fallback (typically
 // DefaultInitialBacklogHours). 0 means "no gate" — feeds ingest their full
-// upstream history on first fetch.
+// upstream history on first fetch. The result is capped at RetentionHours: the
+// poller skips older entries regardless, and the poller's hours*time.Hour
+// overflows into a future cutoff (dropping every entry) for huge values.
 func (s *Store) ResolveBacklogHours(ctx context.Context, fallback int) int {
+	n := fallback
 	if v, _ := s.GetAppSetting(ctx, keyInitialBacklogHours); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			return n
+		if stored, err := strconv.Atoi(v); err == nil && stored >= 0 {
+			n = stored
 		}
 	}
-	return fallback
+	return min(n, RetentionHours)
 }
 
-// PutBacklogHours persists the new window. Negative inputs are rejected by
-// the caller's HTTP-layer validation; we coerce here for safety.
+// PutBacklogHours persists the new window. Out-of-range inputs are rejected by
+// the caller's HTTP-layer validation; we clamp to [0, RetentionHours] here for
+// safety.
 func (s *Store) PutBacklogHours(ctx context.Context, n int) error {
-	if n < 0 {
-		n = 0
-	}
+	n = max(0, min(n, RetentionHours))
 	return s.PutAppSetting(ctx, keyInitialBacklogHours, strconv.Itoa(n))
 }
 

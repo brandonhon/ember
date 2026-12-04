@@ -1280,6 +1280,25 @@ func TestAdminSettings_Windows(t *testing.T) {
 	}
 }
 
+// initial_backlog_hours past the retention window is meaningless (the poller
+// skips those entries anyway) and, large enough, overflows the
+// hours*time.Hour Duration into a future cutoff that drops every entry.
+func TestAdminSettings_InitialBacklogHoursBounded(t *testing.T) {
+	h := newHarness(t)
+	h.seedUser(t, "admin", "hunter2", true)
+	cl := h.login(t, "admin", "hunter2")
+	url := h.srv.URL + "/api/admin/settings"
+
+	for _, bad := range []int{-1, store.RetentionHours + 1, 1 << 50} {
+		if code := patch(t, cl, url, map[string]any{"initial_backlog_hours": bad}, nil); code != http.StatusBadRequest {
+			t.Errorf("PATCH initial_backlog_hours=%d = %d, want 400", bad, code)
+		}
+	}
+	if code := patch(t, cl, url, map[string]any{"initial_backlog_hours": store.RetentionHours}, nil); code != http.StatusOK {
+		t.Errorf("PATCH initial_backlog_hours=RetentionHours = %d, want 200", code)
+	}
+}
+
 // TestFeeds_RefreshAll covers POST /api/feeds/refresh: 202 + feed count, and
 // the detached goroutine that refreshes every subscribed feed.
 func TestFeeds_RefreshAll(t *testing.T) {

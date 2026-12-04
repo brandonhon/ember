@@ -173,8 +173,10 @@ func (d *Dependencies) handleSetAdminSettings(w http.ResponseWriter, r *http.Req
 	}
 	// Validate every field before writing any: a 400 must mean nothing was
 	// saved, not that the fields ahead of the bad one already were.
-	if req.InitialBacklogHours != nil && *req.InitialBacklogHours < 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "initial_backlog_hours must be >= 0")
+	// Capped at retention: older entries are skipped at ingest anyway, and a
+	// huge value overflows the poller's hours*time.Hour into a future cutoff.
+	if req.InitialBacklogHours != nil &&
+		!checkIntBounds(w, "initial_backlog_hours", *req.InitialBacklogHours, 0, store.RetentionHours) {
 		return
 	}
 	if req.PollMinIntervalSeconds != nil {

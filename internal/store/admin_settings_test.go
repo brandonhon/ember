@@ -127,6 +127,33 @@ func TestResolveBacklogHours_DefaultsAndOverride(t *testing.T) {
 	}
 }
 
+// The poller computes time.Duration(hours)*time.Hour, which overflows into a
+// negative duration (a future cutoff that drops every entry) for huge values.
+// Anything past RetentionHours is clamped there: the poller skips older
+// entries regardless, so it is the largest meaningful window.
+func TestResolveBacklogHours_ClampsToRetention(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	if err := s.PutBacklogHours(ctx, 1<<50); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ResolveBacklogHours(ctx, 48); got != RetentionHours {
+		t.Errorf("huge stored value: got %d want %d", got, RetentionHours)
+	}
+	// A row written before the clamp existed, or by hand.
+	if err := s.PutAppSetting(ctx, keyInitialBacklogHours, "9223372036854775807"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ResolveBacklogHours(ctx, 48); got != RetentionHours {
+		t.Errorf("huge legacy row: got %d want %d", got, RetentionHours)
+	}
+	// The env-derived fallback goes through the same clamp.
+	s2 := NewTest(t)
+	if got := s2.ResolveBacklogHours(ctx, 1<<50); got != RetentionHours {
+		t.Errorf("huge fallback: got %d want %d", got, RetentionHours)
+	}
+}
+
 func TestResolveUpdateCheckEnabled(t *testing.T) {
 	s := NewTest(t)
 	ctx := context.Background()
