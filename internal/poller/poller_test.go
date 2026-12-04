@@ -83,11 +83,26 @@ func seedFeed(t *testing.T, st *store.Store) models.Feed {
 	return f
 }
 
+// seedSubscribedFeed is seedFeed plus a subscriber: FeedsDue skips
+// subscriber-less feeds, so anything driven by Tick/Run needs one.
+func seedSubscribedFeed(t *testing.T, st *store.Store) models.Feed {
+	t.Helper()
+	f := seedFeed(t, st)
+	u, err := st.CreateUser(context.Background(), models.User{Username: "seed-subscriber", PasswordHash: "h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Subscribe(context.Background(), models.Subscription{UserID: u.ID, FeedID: f.ID}); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
 func TestPoller_TickInsertsArticles(t *testing.T) {
 	body := readSampleRSS(t)
 	ff := &fakeFetcher{body: body, etag: `"v1"`, lastModified: "now"}
 	p := mkPoller(t, ff)
-	f := seedFeed(t, p.Store)
+	f := seedSubscribedFeed(t, p.Store)
 
 	p.Tick(context.Background())
 	if p.Metrics.NewArticlesTotal.Load() == 0 {
@@ -239,7 +254,7 @@ func TestPoller_BacklogGateZeroDisables(t *testing.T) {
 func TestPoller_FetchErrorBacksOff(t *testing.T) {
 	ff := &fakeFetcher{fail: true}
 	p := mkPoller(t, ff)
-	f := seedFeed(t, p.Store)
+	f := seedSubscribedFeed(t, p.Store)
 
 	p.Tick(context.Background())
 
@@ -567,7 +582,7 @@ func TestPoller_SummaryWorkerPersistsSummary(t *testing.T) {
 	ff := &fakeFetcher{body: body}
 	p := mkPoller(t, ff)
 	p.Config.SummaryWorker = true
-	_ = seedFeed(t, p.Store)
+	_ = seedSubscribedFeed(t, p.Store)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

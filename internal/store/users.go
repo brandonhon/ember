@@ -195,7 +195,8 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, patch UpdateUserPatch)
 // rows (subscriptions, sessions, state, tags, boards, filters, passkeys,
 // saved_searches, categories, user_digests). A subsequent sweep drops any
 // feeds that the deleted user was the sole subscriber to — the cascade on
-// subscriptions bypasses the refcount-and-drop logic in Unsubscribe.
+// subscriptions bypasses the refcount-and-drop logic in Unsubscribe — unless
+// another user still references one of their articles (see orphanFeedWhere).
 func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -211,10 +212,7 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM feeds
-		WHERE id NOT IN (SELECT DISTINCT feed_id FROM subscriptions)
-	`); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM feeds WHERE `+orphanFeedWhere); err != nil {
 		return err
 	}
 	return tx.Commit()

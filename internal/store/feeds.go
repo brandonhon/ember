@@ -70,7 +70,9 @@ func (s *Store) GetFeed(ctx context.Context, id int64) (models.Feed, error) {
 }
 
 // FeedsDue returns all feeds whose next_fetch is at or before the cutoff (or
-// is NULL — i.e. never fetched). Used by the poller.
+// is NULL — i.e. never fetched). Used by the poller. Feeds without a subscriber
+// are skipped: they exist only to preserve referenced articles (see
+// orphanFeedWhere), or are strays nobody reads.
 func (s *Store) FeedsDue(ctx context.Context, cutoff int64, limit int) ([]models.Feed, error) {
 	if limit <= 0 {
 		limit = 100
@@ -81,7 +83,8 @@ func (s *Store) FeedsDue(ctx context.Context, cutoff int64, limit int) ([]models
 		       IFNULL(last_fetched,0), IFNULL(next_fetch,0),
 		       fetch_interval, error_count, IFNULL(last_error,''), created_at
 		FROM feeds
-		WHERE next_fetch IS NULL OR next_fetch <= ?
+		WHERE (next_fetch IS NULL OR next_fetch <= ?)
+		  AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.feed_id = feeds.id)
 		ORDER BY IFNULL(next_fetch,0)
 		LIMIT ?`, cutoff, limit)
 	if err != nil {
@@ -352,8 +355,8 @@ func (s *Store) UpdateSubscription(ctx context.Context, userID, subID int64, p U
 // when a user edits a feed's source URL. The subscription's title override,
 // category, mute, and position are preserved; only feed_id changes. If the
 // user is already subscribed to newFeedID, returns ErrConflict (the unique
-// (user_id, feed_id) constraint). The previously-pointed feed is dropped if no
-// subscription references it any more, mirroring Unsubscribe's cleanup.
+// (user_id, feed_id) constraint). The previously-pointed feed is dropped if it
+// is now an orphan (see orphanFeedWhere), mirroring Unsubscribe's cleanup.
 func (s *Store) RepointSubscriptionFeed(ctx context.Context, userID, subID, newFeedID int64) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -381,22 +384,16 @@ func (s *Store) RepointSubscriptionFeed(ctx context.Context, userID, subID, newF
 		}
 		return err
 	}
-	// Drop the old feed if nothing references it now.
-	var refs int
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM subscriptions WHERE feed_id = ?`, oldFeedID).Scan(&refs); err != nil {
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM feeds WHERE id = ? AND `+orphanFeedWhere, oldFeedID); err != nil {
 		return err
-	}
-	if refs == 0 {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM feeds WHERE id = ?`, oldFeedID); err != nil {
-			return err
-		}
 	}
 	return tx.Commit()
 }
 
 // Unsubscribe deletes a user's subscription to a feed. The shared feed row is
-// retained if any other user is still subscribed.
+// retained if any other user is still subscribed, or if any of its articles is
+// still referenced (see orphanFeedWhere).
 func (s *Store) Unsubscribe(ctx context.Context, userID, subID int64) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -417,18 +414,40 @@ func (s *Store) Unsubscribe(ctx context.Context, userID, subID int64) error {
 		`DELETE FROM subscriptions WHERE id = ? AND user_id = ?`, subID, userID); err != nil {
 		return err
 	}
-	// Drop the feed if no one else subscribes.
-	var refs int
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM subscriptions WHERE feed_id = ?`, feedID).Scan(&refs); err != nil {
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM feeds WHERE id = ? AND `+orphanFeedWhere, feedID); err != nil {
 		return err
 	}
-	if refs == 0 {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM feeds WHERE id = ?`, feedID); err != nil {
-			return err
-		}
-	}
 	return tx.Commit()
+}
+
+// orphanFeedWhere matches feeds that are safe to delete: no subscriber, and no
+// article that anyone still holds on to (shared, starred, read-later, pinned to
+// a board, or tagged). Deleting a feed cascades to its articles and from there
+// to every user's shares, state, board pins and tags, so a feed that still
+// carries such an article is kept — unpolled, since FeedsDue requires a
+// subscriber — until SweepOrphanFeeds finds it unreferenced. The reference set
+// is a non-correlated subquery so SQLite builds it once rather than per feed.
+const orphanFeedWhere = `
+	NOT EXISTS (SELECT 1 FROM subscriptions WHERE feed_id = feeds.id)
+	AND feeds.id NOT IN (
+		SELECT a.feed_id FROM articles a WHERE a.id IN (
+			SELECT article_id FROM shares
+			UNION SELECT article_id FROM article_state WHERE is_starred = 1 OR is_later = 1
+			UNION SELECT article_id FROM board_articles
+			UNION SELECT article_id FROM article_tags))`
+
+// SweepOrphanFeeds deletes every subscriber-less feed none of whose articles is
+// still referenced (see orphanFeedWhere). Run from the scheduled retention
+// prune, it collects feeds kept alive at unsubscribe time once their last
+// reference is gone. Returns the number of feeds deleted.
+func (s *Store) SweepOrphanFeeds(ctx context.Context) (int, error) {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM feeds WHERE `+orphanFeedWhere)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 // ReorderSubscriptions assigns positions 0..N-1 to the given subscription ids
