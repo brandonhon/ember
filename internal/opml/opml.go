@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/brandonhon/ember/internal/feed"
 	"github.com/brandonhon/ember/internal/models"
 	"github.com/brandonhon/ember/internal/store"
 )
@@ -102,7 +103,8 @@ func (s *Service) Import(ctx context.Context, userID int64, body io.Reader) (int
 				title = ol.XMLURL
 			}
 			f, err := s.Store.UpsertFeed(ctx, models.Feed{
-				URL: ol.XMLURL, Title: title, SiteURL: ol.HTMLURL,
+				// htmlUrl is rendered as a link and re-exported: web schemes only.
+				URL: ol.XMLURL, Title: title, SiteURL: feed.SafeHTTPURL(ol.HTMLURL),
 			})
 			if err != nil {
 				return err
