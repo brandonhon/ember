@@ -90,6 +90,8 @@ export const api = {
     call<unknown>("PATCH", "/api/me/settings", { settings_json }),
   updateEmail: (email: string, current_password: string) =>
     call<{ email: string }>("PATCH", "/api/me/email", { email, current_password }),
+  rotateFeverKey: (current_password: string) =>
+    call<{ fever_api_key: string }>("POST", "/api/me/fever-key/rotate", { current_password }),
 
   // Users -------------------------------------------------------------
   listUsers: () => call<User[]>("GET", "/api/users"),

@@ -310,6 +310,7 @@ func NewRouter(d Dependencies) http.Handler {
 			// front door for password guessing if a session is ever stolen.
 			r.With(loginLimiter.limitMiddleware).Patch("/me/email", d.handleUpdateEmail)
 			r.With(loginLimiter.limitMiddleware).Post("/me/password", d.handleChangePassword)
+			r.With(loginLimiter.limitMiddleware).Post("/me/fever-key/rotate", d.handleRotateFeverKey)
 
 			// Passkeys (self-service registration + management).
 			r.Get("/me/passkeys", d.handleListPasskeys)

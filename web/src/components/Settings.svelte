@@ -1334,7 +1334,9 @@
     pwBusy = true;
     try {
       await api.changePassword(oldPassword, newPassword);
-      pwMsg = "Password changed.";
+      // The server rotated the Fever key too; pull the new one for Mobile.
+      await refreshMe();
+      pwMsg = "Password changed. Your Fever API key was rotated; update your mobile apps.";
       oldPassword = "";
       newPassword = "";
       confirmPassword = "";
@@ -1383,6 +1385,32 @@
   function copyKey() {
     if (!$feverAPIKey) return;
     navigator.clipboard?.writeText($feverAPIKey).catch(() => {});
+  }
+
+  let feverRotatePassword = $state("");
+  let feverRotateBusy = $state(false);
+  let feverRotateMsg = $state("");
+  let feverRotateErr = $state("");
+  async function rotateFeverKey() {
+    if (DEMO) { notifyDemoBlocked(); return; }
+    feverRotateMsg = "";
+    feverRotateErr = "";
+    if (!feverRotatePassword) {
+      feverRotateErr = "Enter your current password to rotate the key.";
+      return;
+    }
+    feverRotateBusy = true;
+    try {
+      const res = await api.rotateFeverKey(feverRotatePassword);
+      feverAPIKey.set(res.data.fever_api_key);
+      feverRotatePassword = "";
+      feverRotateMsg = "Key rotated. Update your mobile apps with the new key.";
+    } catch (e) {
+      feverRotateErr = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      feverRotateBusy = false;
+      setTimeout(() => (feverRotateMsg = ""), 4000);
+    }
   }
 
   const feverURL = $derived(typeof location !== "undefined" ? `${location.origin}/fever` : "");
@@ -1893,12 +1921,26 @@
             <label class="pref-row">
               <div>
                 <div class="pref-label">API key</div>
-                <div class="pref-hint">Derived from your account — change your username if it leaks.</div>
+                <div class="pref-hint">Rotate it if it leaks. Changing your password also rotates it.</div>
               </div>
               <input class="row-input" type="text" value={$feverAPIKey} readonly data-testid="fever-key" />
             </label>
             <div class="actions">
               <button on:click={copyKey} class="ghost">Copy key</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h4>Rotate API key</h4></div>
+            {#if feverRotateErr}<p class="error" data-testid="fever-rotate-error">{feverRotateErr}</p>{/if}
+            {#if feverRotateMsg}<p class="ok" data-testid="fever-rotate-msg">{feverRotateMsg}</p>{/if}
+            <label class="pref-row">
+              <div><div class="pref-label">Current password</div><div class="pref-hint">The old key stops working immediately.</div></div>
+              <input class="row-input" type="password" bind:value={feverRotatePassword} autocomplete="current-password" data-testid="fever-rotate-password" />
+            </label>
+            <div class="actions">
+              <button on:click={rotateFeverKey} disabled={feverRotateBusy || !feverRotatePassword} data-testid="fever-rotate">
+                {feverRotateBusy ? "Rotating…" : "Rotate key"}
+              </button>
             </div>
           </div>
         {/if}
