@@ -501,8 +501,6 @@
     border-radius: 8px;
   }
   .mobile-icon-btn:hover { background: var(--line-soft); }
-  /* Hide some desktop-only action buttons on mobile via class on parent. */
-  .topbar.mobile .desktop-only { display: none; }
   .brand {
     display: flex;
     align-items: center;

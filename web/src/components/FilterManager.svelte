@@ -470,7 +470,7 @@
     gap: 0.4rem;
     color: var(--muted);
   }
-  input[type="text"], input:not([type]), input[type="url"], select {
+  input:not([type]), select {
     padding: 0.4rem 0.5rem;
     border: 1px solid var(--border);
     border-radius: 4px;

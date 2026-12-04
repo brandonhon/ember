@@ -618,8 +618,7 @@
     .reader-actions .board-wrap > .ra-btn { width: 100%; }
     /* Transient status text (extractMsg / boardMsg) should NOT grow — it
        would otherwise eat a whole row. Pin to content width. */
-    .reader-actions .board-msg,
-    .reader-actions > span[data-msg] { flex: 0 0 auto; }
+    .reader-actions .board-msg { flex: 0 0 auto; }
     /* Drop the desktop "push Original right" spacer — incompatible with
        centered wrapped rows. */
     .reader-actions > span[style*="flex:1"] { display: none; }
@@ -848,15 +847,6 @@
     width: 110px;
   }
   .tag-input:focus { border-style: solid; border-color: var(--ember); color: var(--ink); }
-  .article-hero {
-    margin: 18px 0 24px;
-    border-radius: 12px;
-    overflow: hidden;
-    background: var(--line-soft);
-    aspect-ratio: 16 / 9;
-    max-height: 360px;
-  }
-  .article-hero img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
   .ai-card {
     border: 1px solid var(--line);
@@ -926,17 +916,6 @@
     grid-template-columns: 1fr;
     gap: 16px;
   }
-  .ai-body:has(.ai-thumb) {
-    grid-template-columns: 200px 1fr;
-  }
-  .ai-thumb {
-    width: 100%;
-    height: 100%;
-    max-height: 220px;
-    object-fit: cover;
-    border-radius: 10px;
-    background: var(--line-soft);
-  }
   .ai-text { min-width: 0; }
   .ai-para {
     font-family: var(--font-read);
@@ -971,10 +950,6 @@
     height: 7px;
     border-radius: 50%;
     background: var(--ember);
-  }
-  @media (max-width: 720px) {
-    .ai-body:has(.ai-thumb) { grid-template-columns: 1fr; }
-    .ai-thumb { max-height: 180px; }
   }
 
   .article-body {

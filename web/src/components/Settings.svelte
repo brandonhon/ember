@@ -3282,10 +3282,6 @@
     margin: 22px 0 8px;
   }
   .hint { color: var(--ink-faint); font-size: 12.5px; margin: 0 0 14px; line-height: 1.5; }
-  /* Links inside settings copy use the brand link color, not the browser
-     default blue/purple (which reads wrong on the warm + dark themes). */
-  .hint a, dd a { color: var(--ember); font-weight: 600; text-decoration: none; }
-  .hint a:hover, dd a:hover { text-decoration: underline; }
   label {
     display: flex;
     flex-direction: column;
@@ -3580,8 +3576,6 @@
   }
   .kv dt { color: var(--ink-faint); font-weight: 600; }
   .kv dd { margin: 0; color: var(--ink); }
-  .kv a { color: var(--ember); text-decoration: none; }
-  .kv a:hover { text-decoration: underline; }
   /* Version pill: tagged builds (vX.Y.Z) get a clickable badge linked to
      the GitHub release. Dev / SHA-only builds get a muted no-link badge
      so the visual still reads as "this is a version identifier" without
@@ -3877,6 +3871,5 @@
     background: var(--ember-wash); border-color: color-mix(in srgb, var(--ember) 22%, transparent);
   }
   .callout.ember svg { color: var(--ember); }
-  .callout code { font-family: ui-monospace, monospace; font-size: 12px; background: color-mix(in srgb, var(--ink) 8%, transparent); padding: 1px 5px; border-radius: 5px; }
   .mono-addr { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; color: var(--ember); flex: 0 0 auto; max-width: 42vw; overflow-wrap: anywhere; text-align: right; }
 </style>
