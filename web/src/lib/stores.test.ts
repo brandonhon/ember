@@ -2,19 +2,26 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { get } from "svelte/store";
 import {
   activeView,
+  appVersion,
   articles,
+  branding,
   clearNewArticleBacklog,
   feeds,
+  feverAPIKey,
+  freshWindowSeconds,
   loadArticles,
   loadMore,
   logout,
   newArticleCount,
   pollForNewArticles,
+  refreshBranding,
+  refreshMe,
   refreshSmartCounts,
   resetSession,
   selectedArticleId,
   setRead,
   smartCounts,
+  summariesEnabled,
   toggleLater,
   toggleStar,
   totalUnread,
@@ -684,5 +691,184 @@ describe("logout / resetSession", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("toggleStar / toggleLater rollback", () => {
+  const counts = (over: Record<string, unknown> = {}) =>
+    ({ fresh: 0, starred: 2, later: 2, shared: 0, pending_summary: 0, unread: 0, unread_by_category: {}, ...over }) as never;
+  const fail = () => new Response('{"error":{"code":"boom","message":"x"}}', { status: 500 });
+
+  it.each([
+    ["is_starred", "starred", toggleStar, "/api/articles/star"] as const,
+    ["is_later", "later", toggleLater, "/api/articles/later"] as const,
+  ])("%s: bumps the flag and badge optimistically, and sends {id, value}", async (flag, key, toggle, path) => {
+    smartCounts.set(counts());
+    articles.set({ items: [article({ id: 42 })], loading: false, hasMore: false });
+    fetchMock.mockResolvedValueOnce(envelope({ ok: true }));
+    await toggle(42, true);
+    expect(get(articles).items[0][flag]).toBe(true);
+    expect(get(smartCounts)[key]).toBe(3);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(path);
+    expect(JSON.parse(String(init.body))).toEqual({ id: 42, value: true });
+  });
+
+  it.each([
+    ["is_starred", "starred", toggleStar] as const,
+    ["is_later", "later", toggleLater] as const,
+  ])("%s: rolls back the flag and the badge when the request fails", async (flag, key, toggle) => {
+    smartCounts.set(counts());
+    articles.set({ items: [article({ id: 42 })], loading: false, hasMore: false });
+    fetchMock.mockResolvedValueOnce(fail());
+    await expect(toggle(42, true)).rejects.toBeDefined();
+    expect(get(articles).items[0][flag]).toBe(false);
+    expect(get(smartCounts)[key]).toBe(2);
+  });
+
+  it.each([
+    ["is_starred", "starred", toggleStar] as const,
+    ["is_later", "later", toggleLater] as const,
+  ])("%s: a no-op toggle (already set) leaves the badge alone", async (flag, key, toggle) => {
+    smartCounts.set(counts());
+    articles.set({ items: [article({ id: 42, [flag]: true })], loading: false, hasMore: false });
+    fetchMock.mockResolvedValueOnce(envelope({ ok: true }));
+    await toggle(42, true);
+    expect(get(smartCounts)[key]).toBe(2);
+  });
+});
+
+describe("refreshMe", () => {
+  const me = (over: Record<string, unknown> = {}) => ({
+    user: { id: 1, username: "alice", is_admin: false, settings_json: "{}", created_at: 0 },
+    fever_api_key: "fk",
+    version: "v1.2.3",
+    ...over,
+  });
+
+  beforeEach(() => {
+    freshWindowSeconds.set(6 * 3600);
+    unreadWindowSeconds.set(24 * 3600);
+    summariesEnabled.set(true);
+  });
+
+  it("populates the session stores from /api/me", async () => {
+    fetchMock.mockResolvedValueOnce(
+      envelope(me({ fresh_window_seconds: 3600, unread_window_seconds: 7200, summaries_enabled: false })),
+    );
+    const u = await refreshMe();
+    expect(u?.username).toBe("alice");
+    expect(get(user)?.username).toBe("alice");
+    expect(get(feverAPIKey)).toBe("fk");
+    expect(get(appVersion)).toBe("v1.2.3");
+    expect(get(freshWindowSeconds)).toBe(3600);
+    expect(get(unreadWindowSeconds)).toBe(7200);
+    expect(get(summariesEnabled)).toBe(false);
+  });
+
+  it("keeps the default windows when the server omits or zeroes them", async () => {
+    fetchMock.mockResolvedValueOnce(envelope(me({ fresh_window_seconds: 0 })));
+    await refreshMe();
+    expect(get(freshWindowSeconds)).toBe(6 * 3600);
+    expect(get(unreadWindowSeconds)).toBe(24 * 3600);
+    expect(get(summariesEnabled)).toBe(true);
+  });
+
+  it("clears the user and returns null on 401", async () => {
+    user.set({ id: 9, username: "stale", is_admin: false, settings_json: "{}", created_at: 0 });
+    fetchMock.mockResolvedValueOnce(new Response('{"error":{"code":"unauthorized","message":"x"}}', { status: 401 }));
+    expect(await refreshMe()).toBeNull();
+    expect(get(user)).toBeNull();
+  });
+
+  it("rethrows any other failure and leaves the user untouched", async () => {
+    const stale = { id: 9, username: "kept", is_admin: false, settings_json: "{}", created_at: 0 };
+    user.set(stale);
+    fetchMock.mockResolvedValueOnce(new Response("down", { status: 503 }));
+    await expect(refreshMe()).rejects.toMatchObject({ status: 503 });
+    expect(get(user)).toEqual(stale);
+  });
+});
+
+describe("pollForNewArticles guards", () => {
+  it("never polls the search view", async () => {
+    activeView.set({ kind: "search", query: "rust" });
+    articles.set({ items: [article({ id: 1 })], loading: false, hasMore: false });
+    expect(await pollForNewArticles()).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("skips while a list load is in flight", async () => {
+    articles.set({ items: [], loading: true, hasMore: false });
+    expect(await pollForNewArticles()).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("swallows a failed poll and leaves the list as it was", async () => {
+    activeView.set({ kind: "feed", id: 1 });
+    articles.set({ items: [article({ id: 5 })], loading: false, hasMore: false });
+    fetchMock.mockRejectedValueOnce(new TypeError("network down"));
+    expect(await pollForNewArticles()).toBe(0);
+    expect(get(articles).items.map((a) => a.id)).toEqual([5]);
+    expect(get(articles).err).toBeUndefined();
+  });
+});
+
+describe("loadArticles view → query", () => {
+  it.each([
+    [{ kind: "category" as const, id: 3 }, "category_id=3"],
+    [{ kind: "board" as const, id: 8 }, "board_id=8"],
+    [{ kind: "feed" as const, id: 5 }, "feed_id=5"],
+    [{ kind: "smart" as const, view: "starred" as const }, "view=starred"],
+  ])("%o queries %s", async (view, param) => {
+    fetchMock.mockResolvedValueOnce(envelope([]));
+    await loadArticles(view);
+    expect(String(fetchMock.mock.calls[0][0])).toBe(`/api/articles?${param}`);
+  });
+});
+
+describe("loadMore guards", () => {
+  it("does nothing on the last page", async () => {
+    articles.set({ items: [article()], loading: false, hasMore: false });
+    await loadMore();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does nothing while a load is already in flight", async () => {
+    articles.set({ items: [article()], loading: true, hasMore: true, cursor: { pub: 1, id: 1 } });
+    await loadMore();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("refreshBranding", () => {
+  beforeEach(() => {
+    document.title = "";
+    document.head.innerHTML = '<link rel="icon" href="/icon.svg">';
+  });
+
+  it("applies the server's branding to the store, the tab title and the favicon", async () => {
+    fetchMock.mockResolvedValueOnce(envelope({ name: "Acme Reader", page_title: "Acme", favicon_url: "/acme.png" }));
+    await refreshBranding();
+    expect(get(branding)).toEqual({ name: "Acme Reader", page_title: "Acme", favicon_url: "/acme.png" });
+    expect(document.title).toBe("Acme");
+    expect(document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.getAttribute("href")).toBe("/acme.png");
+  });
+
+  it("falls back to the name for the title when page_title is blank", async () => {
+    fetchMock.mockResolvedValueOnce(envelope({ name: "Acme Reader", page_title: "" }));
+    await refreshBranding();
+    expect(document.title).toBe("Acme Reader");
+  });
+
+  it.each([
+    ["a non-2xx response", () => Promise.resolve(new Response("", { status: 500 }))],
+    ["a network error", () => Promise.reject(new TypeError("offline"))],
+  ])("keeps the current branding on %s", async (_label, respond) => {
+    const before = get(branding);
+    fetchMock.mockImplementationOnce(respond);
+    await refreshBranding();
+    expect(get(branding)).toEqual(before);
+    expect(document.title).toBe("");
   });
 });

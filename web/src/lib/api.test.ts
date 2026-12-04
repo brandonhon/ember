@@ -193,3 +193,64 @@ describe("api client", () => {
     });
   });
 });
+
+describe("api client — request details", () => {
+  const headersOf = (i: number) => (fetchMock.mock.calls[i][1] as FetchInit).headers as Record<string, string>;
+
+  it("echoes the CSRF cookie on state-changing calls but not on GET", async () => {
+    document.cookie = "ember_csrf=abc%2F123";
+    try {
+      fetchMock.mockResolvedValueOnce(ok({})).mockResolvedValueOnce(ok({})).mockResolvedValueOnce(ok([]));
+      await api.deleteFeed(3);
+      await api.updateFeed(3, { muted: true });
+      await api.listFeeds();
+    } finally {
+      document.cookie = "ember_csrf=; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+    }
+    expect(headersOf(0)).toEqual({ "X-Ember-CSRF": "abc/123" });
+    expect(headersOf(1)).toEqual({ "Content-Type": "application/json", "X-Ember-CSRF": "abc/123" });
+    expect(headersOf(2)).toEqual({});
+  });
+
+  it("sends no body or Content-Type for a body-less POST", async () => {
+    fetchMock.mockResolvedValueOnce(ok({ feeds: 4 }));
+    await api.refreshAllFeeds();
+    const init = fetchMock.mock.calls[0][1] as FetchInit;
+    expect(init.body).toBeUndefined();
+    expect(headersOf(0)).toEqual({});
+  });
+
+  it("resolves a 204 with undefined data", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    expect(await api.deleteFeed(3)).toEqual({ data: undefined });
+  });
+
+  it("keeps the envelope code but falls back to statusText when the message is missing", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: "rate_limited" } }), { status: 429, statusText: "Too Many Requests" }),
+    );
+    const e = (await api.me().catch((x: unknown) => x)) as ApiError;
+    expect(e.code).toBe("rate_limited");
+    expect(e.message).toBe("Too Many Requests");
+  });
+
+  it.each([
+    ["search", () => api.search("c++ & go", 10, 20), "/api/search?q=c%2B%2B%20%26%20go&limit=10&offset=20"],
+    ["removeArticleTag", () => api.removeArticleTag(5, "a/b c"), "/api/articles/5/tags?tag=a%2Fb%20c"],
+    ["deleteBackup", () => api.deleteBackup("../x y.db"), "/api/admin/db/backups/..%2Fx%20y.db"],
+    ["inbox (unseen)", () => api.inbox(true), "/api/shares/inbox?unseen=1"],
+    ["inbox (all)", () => api.inbox(), "/api/shares/inbox"],
+  ])("%s encodes user input into the URL", async (_name, run, want) => {
+    fetchMock.mockResolvedValueOnce(ok([]));
+    await run();
+    expect(fetchMock.mock.calls[0][0]).toBe(want);
+  });
+
+  it("testEmail omits the recipient when none is given", async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(ok({ sent_to: "admin@x.test" })));
+    await api.testEmail();
+    await api.testEmail("ops@x.test");
+    expect((fetchMock.mock.calls[0][1] as FetchInit).body).toBe("{}");
+    expect((fetchMock.mock.calls[1][1] as FetchInit).body).toBe(JSON.stringify({ to: "ops@x.test" }));
+  });
+});
