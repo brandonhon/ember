@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // browserKeys produces a subscription keypair in the shape a real browser
@@ -185,5 +186,32 @@ func TestRedactEndpoint_DropsTheToken(t *testing.T) {
 		if tc.in != "" && strings.Contains(redactEndpoint(tc.in), "SECRET") {
 			t.Errorf("token leaked through redaction: %q", redactEndpoint(tc.in))
 		}
+	}
+}
+
+// A push endpoint that redirects to itself must not loop forever: the
+// delivery client caps redirect hops like the feed fetcher and carries an
+// overall timeout so a stalled push service can't pin the goroutine.
+func TestNotifyUser_RedirectLoopIsCapped(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		http.Redirect(w, r, r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(srv.Close)
+	st := &stubStore{subs: []Subscription{subFor(t, 1, srv.URL+"/loop")}}
+	n := notifierFor(t, st)
+	if n.httpClient.Timeout != 30*time.Second {
+		t.Errorf("push client Timeout = %v, want 30s", n.httpClient.Timeout)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	sent, removed := n.NotifyUser(ctx, 7, Payload{Title: "x"})
+	if sent != 0 || removed != 0 {
+		t.Errorf("sent=%d removed=%d, want 0/0", sent, removed)
+	}
+	if got := hits.Load(); got > 10 {
+		t.Errorf("self-redirecting endpoint was hit %d times, want <= 10", got)
 	}
 }
