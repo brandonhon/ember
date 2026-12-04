@@ -105,6 +105,8 @@ them.
 - If loading a view fails, the list now empties instead of showing the
   previous view's articles under the new heading.
 - Keyboard shortcuts no longer act on the article behind an open dialog.
+- When sign-in is throttled, the login form now shows the message alone
+  instead of prefixing it with `ApiError:`.
 
 ### Changed
 
