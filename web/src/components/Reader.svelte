@@ -135,9 +135,12 @@
   async function addTag() {
     const t = tagInput.trim();
     if (!t || !selected) return;
+    const id = selected.id;
     tagBusy = true;
     try {
-      const res = await api.addArticleTag(selected.id, t);
+      const res = await api.addArticleTag(id, t);
+      // The response is that article's tag list; drop it if another is open now.
+      if (tagsLoadedFor !== id) return;
       articleTags = res.data ?? [];
       tagInput = "";
     } catch (err) {
@@ -148,8 +151,10 @@
   }
   async function removeTag(t: string) {
     if (!selected) return;
+    const id = selected.id;
     try {
-      const res = await api.removeArticleTag(selected.id, t);
+      const res = await api.removeArticleTag(id, t);
+      if (tagsLoadedFor !== id) return;
       articleTags = res.data ?? [];
     } catch (err) {
       console.error("removeTag", err);
