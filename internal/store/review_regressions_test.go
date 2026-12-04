@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/brandonhon/ember/internal/models"
 )
@@ -37,5 +38,30 @@ func TestSharedView_DuplicateShareListedOnce(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("shared count = %d, want 1", n)
+	}
+}
+
+// Titles too short to fingerprint keep an empty title_fingerprint after the
+// backfill writes them, so they keep matching the batch predicate. With a
+// full batch of them the loop must still terminate.
+func TestBackfillClusters_TerminatesOnUnfingerprintableTitles(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	f, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://x.test/feed", Title: "X"})
+	for i, title := range []string{"Hi", "Re:", "a", "ok"} {
+		if _, _, err := s.UpsertArticle(ctx, models.Article{
+			FeedID: f.ID, GUID: title, Title: title, ContentHash: title, PublishedAt: int64(1000 + i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	n, err := s.BackfillClusters(ctx, 2)
+	if err != nil {
+		t.Fatalf("backfill did not terminate: %v (rows=%d)", err, n)
+	}
+	if n != 4 {
+		t.Errorf("rows = %d, want 4", n)
 	}
 }
