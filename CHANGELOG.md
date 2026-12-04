@@ -15,6 +15,49 @@ them.
 
 ## [Unreleased]
 
+### Security
+
+- **The Fever API key now changes whenever your password does.** A password
+  change (yours, or an admin reset) used to sign out every session but leave
+  the Fever key valid, so anyone who had seen it kept read and mark access to
+  the account through `/fever`. The key is now replaced on every password
+  change, and **Settings → Mobile clients** has a **Rotate API key** button
+  (current password required). After a password change, copy the new key into
+  your Fever apps (Reeder, FeedMe, …).
+- **Adding a passkey now asks for your current password**, like changing your
+  email or password already did. A stolen session could previously enroll an
+  attacker's passkey, which outlived a password change. Wrong guesses count
+  toward the same per-username lockout as the login form.
+- **One user can no longer exhaust server memory through filter previews.**
+  Every distinct regular expression checked by the filter preview or import
+  was cached for the life of the process; validation no longer caches, and the
+  cache used while filtering incoming articles is now bounded.
+- **Signing out now clears the previous user's data from the browser tab**:
+  the open view (including a search query), article list, selected article,
+  feeds and counts, plus the service worker's cached API responses. Before, a
+  second person signing in on the same tab briefly saw the first user's view
+  and could re-run their search.
+
+### Fixed
+
+- Unsubscribing no longer deletes articles you shared with someone. When the
+  last subscriber left a feed, its articles were removed, taking the
+  recipient's share, star, tags and board pins with them. The feed is now kept
+  (and no longer polled) while any of its articles is shared, and removed by
+  the daily maintenance job once nothing is shared any more.
+- Email-inbox (newsletter) feeds and the TT-RSS import feed are no longer
+  polled as if they were RSS, which logged a fetch error on every poll. A
+  manual "Refresh feeds now" also no longer restarts polling of the import
+  feed.
+- The Shared view no longer lists an article twice (or counts it twice) when it
+  was shared with you more than once.
+- Startup no longer spins forever re-checking articles whose titles are too
+  short to fingerprint for duplicate detection (once there were 500 or more of
+  them).
+- Fever clients' **mark feed as read** and **mark group as read** now work;
+  they returned success without changing anything, so the items came back
+  unread on the next sync.
+
 ## [0.9.10] - 2026-11-30
 
 ### Changed
