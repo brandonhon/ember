@@ -329,6 +329,17 @@ export function isBacklogView(view: ActiveView): boolean {
   return view.kind === "smart" && (view.view === "fresh" || view.view === "unread");
 }
 
+// Per-article mutation stamps. A poll's top page is a snapshot taken when the
+// request was sent; a star/read/later flip the user makes while it is in
+// flight is newer than that snapshot, so the merge must keep the local copy
+// of any article stamped after the poll started.
+let mutationEpoch = 0;
+const mutatedAt = new Map<number, number>();
+function markMutated(ids: number[]): void {
+  mutationEpoch++;
+  for (const id of ids) mutatedAt.set(id, mutationEpoch);
+}
+
 // pollForNewArticles fetches the current view's top page and merges any
 // articles whose id is higher than the current top into the store. Runs
 // every 30s while the tab is visible; the user never has to refresh.
@@ -339,6 +350,7 @@ export async function pollForNewArticles(opts: { immediate?: boolean } = {}): Pr
   if (view.kind === "search") return 0;
   if (get(articles).loading) return 0;
   const seq = articlesLoadSeq;
+  const pollEpoch = mutationEpoch;
   try {
     const q = queryForView(view);
     const res = await api.listArticles({ ...q });
@@ -346,6 +358,7 @@ export async function pollForNewArticles(opts: { immediate?: boolean } = {}): Pr
     // request was in flight owns the list now — merging this stale top page
     // would replace another view's items or drop an appended page.
     if (seq !== articlesLoadSeq || get(activeView) !== view) return 0;
+    const changedSince = (id: number) => (mutatedAt.get(id) ?? 0) > pollEpoch;
     const fresh = res.data ?? [];
     const current = get(articles);
     if (fresh.length === 0 && current.items.length === 0) return 0;
@@ -362,7 +375,7 @@ export async function pollForNewArticles(opts: { immediate?: boolean } = {}): Pr
       const freshById = new Map(fresh.map((a) => [a.id, a]));
       articles.update((s) => ({
         ...s,
-        items: s.items.map((a) => freshById.get(a.id) ?? a),
+        items: s.items.map((a) => (changedSince(a.id) ? a : freshById.get(a.id) ?? a)),
         loading: false,
         err: undefined,
       }));
@@ -390,8 +403,10 @@ export async function pollForNewArticles(opts: { immediate?: boolean } = {}): Pr
     const newCount = fresh.reduce((n, a) => (have.has(a.id) ? n : n + 1), 0);
     const freshIds = new Set(fresh.map((a) => a.id));
     articles.update((s) => {
+      const localById = new Map(s.items.map((a) => [a.id, a]));
+      const top = fresh.map((a) => (changedSince(a.id) ? localById.get(a.id) ?? a : a));
       const kept = s.items.filter((a) => !freshIds.has(a.id));
-      const merged = [...fresh, ...kept].sort((a, b) => {
+      const merged = [...top, ...kept].sort((a, b) => {
         const aPub = a.published_at ?? 0;
         const bPub = b.published_at ?? 0;
         if (bPub !== aPub) return bPub - aPub;
@@ -537,6 +552,7 @@ export function resetSession(): void {
   feverAPIKey.set("");
   updateInfo.set(null);
   clearNewArticleBacklog();
+  mutatedAt.clear();
   clearApiCache();
 }
 
@@ -602,6 +618,7 @@ export async function setRead(
     feedDelta.set(a.feed_id, (feedDelta.get(a.feed_id) ?? 0) + 1);
   }
 
+  markMutated(ids);
   articles.update((s) => ({
     ...s,
     items: s.items.map((a) => (ids.includes(a.id) ? { ...a, is_read: read } : a)),
@@ -670,6 +687,7 @@ export async function setRead(
 export async function toggleStar(id: number, value: boolean): Promise<void> {
   const prev = get(articles).items.find((a) => a.id === id);
   const delta = prev ? (value === !!prev.is_starred ? 0 : value ? 1 : -1) : 0;
+  markMutated([id]);
   articles.update((s) => ({
     ...s,
     items: s.items.map((a) => (a.id === id ? { ...a, is_starred: value } : a)),
@@ -699,6 +717,7 @@ export async function toggleStar(id: number, value: boolean): Promise<void> {
 export async function toggleLater(id: number, value: boolean): Promise<void> {
   const prev = get(articles).items.find((a) => a.id === id);
   const delta = prev ? (value === !!prev.is_later ? 0 : value ? 1 : -1) : 0;
+  markMutated([id]);
   articles.update((s) => ({
     ...s,
     items: s.items.map((a) => (a.id === id ? { ...a, is_later: value } : a)),

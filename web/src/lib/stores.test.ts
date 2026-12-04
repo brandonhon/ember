@@ -474,6 +474,34 @@ describe("article list request ordering", () => {
     expect(s.cursor).toEqual({ pub: 100, id: 1 });
   });
 
+  it.each([
+    ["Fresh (backlog merge)", { kind: "smart", view: "fresh" } as const],
+    ["a feed (full merge)", { kind: "feed", id: 1 } as const],
+  ])("a poll in flight does not revert a star/read flip made after it was sent: %s", async (_, view) => {
+    activeView.set(view);
+    articles.set({
+      items: [article({ id: 1, published_at: 100 }), article({ id: 2, published_at: 90 })],
+      loading: false,
+      hasMore: false,
+    });
+    const poll = deferred();
+    fetchMock.mockReturnValueOnce(poll.promise);
+    const pPoll = pollForNewArticles();
+    await toggleStar(1, true);
+    await setRead([1], true);
+    // The snapshot predates both flips; id 2 was untouched and still syncs.
+    poll.resolve(
+      envelope([
+        article({ id: 1, published_at: 100 }),
+        article({ id: 2, published_at: 90, is_read: true }),
+      ]),
+    );
+    await pPoll;
+    const byId = new Map(get(articles).items.map((a) => [a.id, a]));
+    expect(byId.get(1)).toMatchObject({ is_starred: true, is_read: true });
+    expect(byId.get(2)?.is_read).toBe(true);
+  });
+
   it("a poll in flight across a view switch does not replace the new view's list", async () => {
     activeView.set({ kind: "feed", id: 1 });
     articles.set({
