@@ -181,7 +181,7 @@ Stored in the `app_settings` KV; persist across restarts:
 - OPML export schedule (off | weekly | monthly)
 - Session cookie TTL (overrides `EMBER_SESSION_TTL`)
 - SMTP relay (host / port / user / password / from / STARTTLS) for the daily digest
-- Initial feed-backlog window (default 48h)
+- Initial feed-backlog window (default 24h, capped at the 1-week retention)
 
 ## Local development
 
@@ -189,6 +189,7 @@ Stored in the `app_settings` KV; persist across restarts:
 make web-install     # one-time
 make test            # go tests
 make web-test        # vitest
+(cd web && npm run test:coverage)  # vitest with a coverage report (web/coverage/)
 make embed           # build SPA + copy to internal/web/dist
 make build           # produce ./bin/ember
 EMBER_TEST_MODE=1 ./bin/ember   # listens on :8080 with the noop summarizer

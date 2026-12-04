@@ -397,6 +397,27 @@ A targeted pass over everything that could execute, evaluate, deserialize, write
 
 ---
 
+## Review #7 (2026-12-04) — whole-codebase logic + auth-bypass review
+
+Six parallel reviewers on `develop`: auth/session, cross-user object references, store logic, ingestion/outbound services, and the web client, plus a size survey. Every finding was **proven** by a throwaway probe test before it was reported, and every fix landed with a regression test that failed on the old code (#294, #295). **No unauthenticated access, privilege escalation, cross-user read or write, stored XSS, or SSRF bypass** was found; the findings below need an already-stolen session, a hostile or misbehaving remote, or a shared browser.
+
+| ID | Severity | Status | File | Finding |
+| --- | --- | --- | --- | --- |
+| V8-1 | MEDIUM | `fixed` | `internal/api/auth_handlers.go`, `internal/api/user_handlers.go` | **Fever API key outlived a password change.** Password change and admin reset revoked every session but kept `fever_token`, so anyone who had read the key from `GET /api/me` kept read and mark access through `/fever` indefinitely; nothing could rotate it. The key is now replaced alongside the session sweep, and `POST /api/me/fever-key/rotate` (re-auth, login throttles) rotates it on demand. |
+| V8-2 | MEDIUM | `fixed` | `internal/api/passkey_handlers.go` | **Passkey enrolment needed only a session.** A stolen session could register an attacker-held passkey that survives a password change. `register/begin` now requires the current password through `Auth.Reauthenticate` and sits behind `loginLimiter`. |
+| V8-3 | MEDIUM | `fixed` | `internal/filters/filters.go` | **Unbounded regex cache.** `Match.Validate` cached every distinct valid pattern for the life of the process, and `POST /api/filters/preview` validates arbitrary input with no per-user cap (probe: 2,000 patterns ≈ 188 MiB retained). Validation no longer caches and the apply-path cache is bounded. |
+| V8-4 | MEDIUM | `fixed` | `web/src/lib/stores.ts`, `web/public/sw.js` | **Sign-out left the previous user's data in the tab.** Only `user` was cleared: the next user to sign in on the same tab reloaded the previous view (including a search query) and briefly saw the previous list; cached `/api` responses stayed in Cache Storage. Sign-out now resets all per-user state and deletes the service worker's API cache. |
+| V8-5 | LOW | `fixed` | `internal/api/render.go` | **Login CSRF.** `decodeJSON` ignored `Content-Type`, so a cross-site `enctype=text/plain` form could post a JSON-shaped body to the CSRF-exempt login and sign a visitor into the attacker's account. JSON endpoints now return `415` unless the body is `application/json`. |
+| V8-6 | LOW | `fixed` | `internal/store/state.go` | **Title oracle through sibling mark-read.** `MarkReadWithSiblings` didn't scope its source ids, so another user's article id could be used to learn whether one of the caller's own articles shared its title or link. Sources must now be subscribed or shared to the caller. |
+| V8-7 | LOW | `fixed` | `internal/api/feed_handlers.go` | **Outbound fetch before ownership check.** Editing a feed URL ran discovery and created the target feed before checking the subscription was the caller's, so a foreign id triggered a fetch and left a feed that was polled forever. Ownership is now checked first and subscriber-less feeds aren't polled. |
+| V8-8 | LOW | `fixed` | `internal/push/notify.go`, `internal/digest/digest.go` | **Unbounded outbound sessions.** Push delivery followed redirects without a hop limit and had no client timeout (probe: ~13,700 hops in 2 s); SMTP delivery had no dial or session deadline. Now 10 hops / 30 s for push and 30 s dial / 2 min session for SMTP. |
+| V8-9 | LOW | `fixed` | `internal/urlcheck/urlcheck.go` | **Blocklist gaps.** Local-use NAT64, SIIT, Teredo, multicast, reserved and benchmarking ranges passed the private-address check. All are now refused. |
+| V8-10 | LOW | `fixed` | `internal/feed/parse.go`, `internal/opml/opml.go` | **Non-web site links stored.** A channel `<link>` or OPML `htmlUrl` of `javascript:…` was stored and passed on to Fever clients and OPML exports. Site URLs are now dropped unless `http(s)`. |
+
+**Verified sound, not changed:** route table (path-normalisation tricks all 404 before any handler), admin gating re-read per request, deleted-user sessions rejected, every ID-taking handler scoped to the caller (probed with a second user), image proxy HMAC + SSRF guard, email-inbox handle entropy, `{@html}` sinks fed only bluemonday output, every `target=_blank` has `rel=noopener`. CodeQL alert #45 (`go/log-injection` on the new Fever mark-read warning) was dismissed as a false positive: the value is a structured slog attribute escaped by the JSON handler, as with the earlier alerts of this rule.
+
+---
+
 ## Static Analysis Baseline (2026-06-10)
 
 - `go vet ./...` — clean
