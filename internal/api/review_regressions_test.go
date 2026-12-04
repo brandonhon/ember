@@ -85,3 +85,28 @@ func TestFever_MarkFeedAndGroupRead(t *testing.T) {
 		t.Fatalf("after mark=group id=0: unread = %q, want empty", got)
 	}
 }
+
+// A view mark-all-read has no scope for (starred, later, shared, typos) must
+// be rejected — falling through to "no window" marked EVERY article read.
+func TestMarkAllRead_RejectsUnscopedView(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	u := h.seedUser(t, "alice", "p", false)
+	c := h.login(t, "alice", "p")
+	f, _ := h.store.UpsertFeed(ctx, models.Feed{URL: "https://x.test/feed", Title: "X"})
+	_, _ = h.store.Subscribe(ctx, models.Subscription{UserID: u.ID, FeedID: f.ID})
+	if _, _, err := h.store.UpsertArticle(ctx, models.Article{
+		FeedID: f.ID, GUID: "g", Title: "g", ContentHash: "g", PublishedAt: 1000, SummaryModel: "noop",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []string{"starred", "later", "shared", "bogus"} {
+		if code := post(t, c, h.srv.URL+"/api/articles/mark-all-read",
+			map[string]any{"view": view}, nil); code != http.StatusBadRequest {
+			t.Errorf("view=%s = %d, want 400", view, code)
+		}
+	}
+	if n, _ := h.store.CountUnread(ctx, u.ID, 0, 0); n != 1 {
+		t.Errorf("unread = %d, want 1 (nothing marked)", n)
+	}
+}
