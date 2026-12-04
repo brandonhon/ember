@@ -110,3 +110,24 @@ func TestMarkAllRead_RejectsUnscopedView(t *testing.T) {
 		t.Errorf("unread = %d, want 1 (nothing marked)", n)
 	}
 }
+
+// A whitespace-only tag normalizes to nothing; it must be a 400 like an
+// empty one, not a 200 that silently adds no tag.
+func TestAddArticleTag_RejectsBlankTag(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	u := h.seedUser(t, "alice", "p", false)
+	c := h.login(t, "alice", "p")
+	f, _ := h.store.UpsertFeed(ctx, models.Feed{URL: "https://x.test/feed", Title: "X"})
+	_, _ = h.store.Subscribe(ctx, models.Subscription{UserID: u.ID, FeedID: f.ID})
+	a, _, err := h.store.UpsertArticle(ctx, models.Article{
+		FeedID: f.ID, GUID: "g", Title: "g", ContentHash: "g", PublishedAt: 1000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := h.srv.URL + "/api/articles/" + strconv.FormatInt(a.ID, 10) + "/tags"
+	if code := post(t, c, url, map[string]any{"tag": "   "}, nil); code != http.StatusBadRequest {
+		t.Errorf("blank tag = %d, want 400", code)
+	}
+}

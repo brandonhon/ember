@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -133,5 +134,60 @@ func TestPruneAndCleanup_KeepTaggedArticles(t *testing.T) {
 				t.Error("old untagged article should be removed")
 			}
 		})
+	}
+}
+
+// An empty patch writes nothing, but an unknown or foreign id is still not
+// found — matching UpdateCategory / subscriptions.
+func TestUpdateFilter_EmptyPatchUnknownIDNotFound(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	alice, _ := s.CreateUser(ctx, models.User{Username: "alice", PasswordHash: "h"})
+	if err := s.UpdateFilter(ctx, alice.ID, 9999, UpdateFilterPatch{}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("empty patch on unknown id = %v, want ErrNotFound", err)
+	}
+}
+
+// Tags are stored normalized ("ai"), so the ?tag= list filter must normalize
+// its input the same way or ?tag=AI finds nothing.
+func TestTagView_FilterIsNormalized(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	userID, feedID := seedUserAndFeed(t, s, "alice")
+	a, _, _ := s.UpsertArticle(ctx, mkArticle(feedID, "g", "Tagged", "h", 1000))
+	if err := s.AddArticleTag(ctx, userID, a.ID, "AI"); err != nil {
+		t.Fatal(err)
+	}
+	q := ListArticlesQuery{Tag: " AI "}
+	list, err := s.ListArticles(ctx, userID, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 {
+		t.Errorf("?tag=AI list len = %d, want 1", len(list))
+	}
+	if n, _ := s.CountArticles(ctx, userID, q); n != 1 {
+		t.Errorf("?tag=AI count = %d, want 1", n)
+	}
+}
+
+// Stats must use the store's clock like every other store query, so "today"
+// is the store's today.
+func TestUserStatsSnapshot_UsesStoreClock(t *testing.T) {
+	s := NewTest(t)
+	now := time.Unix(1_700_000_000, 0)
+	s.Now = func() time.Time { return now }
+	ctx := context.Background()
+	userID, feedID := seedUserAndFeed(t, s, "alice")
+	a, _, _ := s.UpsertArticle(ctx, mkArticle(feedID, "g", "Read me", "h", now.Unix()))
+	if err := s.SetRead(ctx, userID, []int64{a.ID}, true); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.UserStatsSnapshot(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.ArticlesReadToday != 1 {
+		t.Errorf("ArticlesReadToday = %d, want 1", st.ArticlesReadToday)
 	}
 }

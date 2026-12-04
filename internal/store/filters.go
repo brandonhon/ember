@@ -123,7 +123,9 @@ func (s *Store) UpdateFilter(ctx context.Context, userID, id int64, p UpdateFilt
 		args = append(args, *p.ActionValue)
 	}
 	if len(sets) == 0 {
-		return nil
+		// Nothing to write, but an unknown or foreign id is still not found.
+		_, err := s.GetFilter(ctx, userID, id)
+		return err
 	}
 	args = append(args, id, userID)
 	res, err := s.DB.ExecContext(ctx,

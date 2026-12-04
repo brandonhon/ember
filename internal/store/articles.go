@@ -701,6 +701,8 @@ func summaryGate(alias string, graceBefore int64) (string, []any) {
 // that via ListArticles.
 func (s *Store) buildArticleFilter(userID int64, q ListArticlesQuery, withCursor bool) (from, where string, args []any) {
 	var conds []string
+	// Tags are stored normalized, so ?tag=AI must match the stored "ai".
+	q.Tag = normalizeTag(q.Tag)
 
 	// Source clause: shared-with-me uses a different join; other views all
 	// scope to the user's subscriptions.
