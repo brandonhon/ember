@@ -129,8 +129,13 @@
   async function loadMoreResults() {
     const q = searchQ.trim();
     if (!q) return;
+    // Snapshot the list this page extends. If the query changed, the search
+    // was cleared, or another page landed while this was in flight, the
+    // response no longer continues what's shown — drop it.
+    const base = searchResults;
     try {
-      const res = await api.search(q, 6, searchResults.length);
+      const res = await api.search(q, 6, base.length);
+      if (searchResults !== base || searchQ.trim() !== q) return;
       const more = (res.data ?? []).map((r) => ({ id: r.id, title: r.title, url: r.url }));
       searchResults = [...searchResults, ...more];
       searchHasMore = more.length === 6;
