@@ -92,10 +92,7 @@ func (c *Claude) Summarize(ctx context.Context, title, text string) (Result, str
 	if key == "" {
 		return Result{}, model, errors.New("summarize: anthropic api key not configured")
 	}
-	maxInput := c.MaxInput
-	if maxInput == 0 {
-		maxInput = DefaultMaxInput
-	}
+	maxInput := maxInputOrDefault(c.MaxInput)
 	cl := c.client.Load()
 	if cl == nil {
 		return Result{}, model, errors.New("summarize: anthropic client not initialised")

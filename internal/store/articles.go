@@ -160,12 +160,7 @@ func (s *Store) GetArticle(ctx context.Context, id int64) (models.Article, error
 // `s.summarize`, and a non-subscriber's NULL falls through to the summary.
 func (s *Store) GetArticleForUser(ctx context.Context, userID, articleID int64) (models.ArticleView, error) {
 	row := s.DB.QueryRowContext(ctx, `
-		SELECT a.id, a.feed_id, a.guid, IFNULL(a.url,''), a.title, IFNULL(a.author,''),
-		       IFNULL(a.content_html,''), IFNULL(a.content_text,''), IFNULL(a.cleaned_html,''),
-		       `+summaryProjection+`,
-		       IFNULL(a.image_url,''), IFNULL(a.published_at,0),
-		       a.fetched_at, a.content_hash, IFNULL(a.tags,''),
-		       IFNULL(st.is_read,0), IFNULL(st.is_starred,0), IFNULL(st.is_later,0)
+		SELECT `+articleViewCols(withCleanedHTML)+`
 		FROM articles a
 		LEFT JOIN subscriptions s ON s.feed_id = a.feed_id AND s.user_id = ?
 		LEFT JOIN article_state st ON st.article_id = a.id AND st.user_id = ?
@@ -173,20 +168,13 @@ func (s *Store) GetArticleForUser(ctx context.Context, userID, articleID int64) 
 			SELECT 1 FROM shares sh WHERE sh.article_id = a.id AND sh.to_user = ?
 		))`, userID, userID, articleID, userID)
 	var v models.ArticleView
-	var ir, is, il int
-	err := row.Scan(&v.ID, &v.FeedID, &v.GUID, &v.URL, &v.Title, &v.Author,
-		&v.ContentHTML, &v.ContentText, &v.CleanedHTML, &v.Summary, &v.SummaryModel,
-		&v.ImageURL, &v.PublishedAt, &v.FetchedAt, &v.ContentHash, &v.Tags,
-		&ir, &is, &il)
+	err := scanArticleView(row, &v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.ArticleView{}, ErrNotFound
 	}
 	if err != nil {
 		return models.ArticleView{}, err
 	}
-	v.IsRead = ir == 1
-	v.IsStarred = is == 1
-	v.IsLater = il == 1
 	return v, nil
 }
 
@@ -229,22 +217,9 @@ func (s *Store) ClearAllSummaries(ctx context.Context) ([]int64, error) {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx,
+	ids, err := queryColumn[int64](ctx, tx,
 		`SELECT id FROM articles WHERE IFNULL(summary_model,'') <> '' AND summary_model <> 'excluded'`)
 	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 {
@@ -264,22 +239,9 @@ func (s *Store) ListUnsummarizedIDs(ctx context.Context, limit int) ([]int64, er
 	if limit <= 0 {
 		limit = 256
 	}
-	rows, err := s.DB.QueryContext(ctx,
+	return queryColumn[int64](ctx, s.DB,
 		`SELECT id FROM articles WHERE IFNULL(summary_model,'') = '' ORDER BY id DESC LIMIT ?`,
 		limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }
 
 // MarkUnsummarizedDisabled stamps summary_model='disabled' on every article the
@@ -309,32 +271,7 @@ func (s *Store) MarkUnsummarizedDisabled(ctx context.Context) (int64, error) {
 // per-feed opt-out was in force, and a model name means the article is done —
 // re-running any of those would burn inference the admin did not ask for.
 func (s *Store) ResetDisabledSummaries(ctx context.Context) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id FROM articles WHERE summary_model = 'disabled'`)
-	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	if _, err := s.DB.ExecContext(ctx,
-		`UPDATE articles SET summary_model = NULL, summary = '' WHERE summary_model = 'disabled'`); err != nil {
-		return nil, err
-	}
-	return ids, nil
+	return s.resetSummaryMarker(ctx, `summary_model = 'disabled'`)
 }
 
 // ResetExcludedByFeed clears the 'excluded' marker on a feed's articles and
@@ -347,33 +284,7 @@ func (s *Store) ResetDisabledSummaries(ctx context.Context) ([]int64, error) {
 // failures). Folding the two together would let the Resummarize action burn
 // inference on a feed the user is still opted out of.
 func (s *Store) ResetExcludedByFeed(ctx context.Context, feedID int64) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id FROM articles WHERE feed_id = ? AND summary_model = 'excluded'`, feedID)
-	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	if _, err := s.DB.ExecContext(ctx,
-		`UPDATE articles SET summary_model = NULL, summary = '' WHERE feed_id = ? AND summary_model = 'excluded'`,
-		feedID); err != nil {
-		return nil, err
-	}
-	return ids, nil
+	return s.resetSummaryMarker(ctx, `feed_id = ? AND summary_model = 'excluded'`, feedID)
 }
 
 // ResetAllDeferred clears the 'deferred' marker everywhere and returns the ids
@@ -393,32 +304,7 @@ func (s *Store) ResetExcludedByFeed(ctx context.Context, feedID int64) ([]int64,
 // the article is done. Only 'deferred' — "nobody has asked for this one yet" —
 // is answered by a change of mode.
 func (s *Store) ResetAllDeferred(ctx context.Context) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id FROM articles WHERE summary_model = 'deferred'`)
-	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	if _, err := s.DB.ExecContext(ctx,
-		`UPDATE articles SET summary_model = NULL, summary = '' WHERE summary_model = 'deferred'`); err != nil {
-		return nil, err
-	}
-	return ids, nil
+	return s.resetSummaryMarker(ctx, `summary_model = 'deferred'`)
 }
 
 // ResetDeferredByFeed clears the 'deferred' marker on a feed's articles and
@@ -436,63 +322,29 @@ func (s *Store) ResetAllDeferred(ctx context.Context) ([]int64, error) {
 // summaries off for this feed", a stronger statement than "nobody has asked
 // for this one yet", and a mode change must not quietly undo it.
 func (s *Store) ResetDeferredByFeed(ctx context.Context, feedID int64) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id FROM articles WHERE feed_id = ? AND summary_model = 'deferred'`, feedID)
-	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	if _, err := s.DB.ExecContext(ctx,
-		`UPDATE articles SET summary_model = NULL, summary = '' WHERE feed_id = ? AND summary_model = 'deferred'`,
-		feedID); err != nil {
-		return nil, err
-	}
-	return ids, nil
+	return s.resetSummaryMarker(ctx, `feed_id = ? AND summary_model = 'deferred'`, feedID)
 }
 
 // ResetSummariesByFeed clears summary_model on every article in the feed
 // where it currently equals 'skipped'. Returns the affected article IDs so
 // the poller can re-enqueue them for a fresh summarize attempt.
 func (s *Store) ResetSummariesByFeed(ctx context.Context, feedID int64) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id FROM articles WHERE feed_id = ? AND summary_model = 'skipped'`, feedID)
+	return s.resetSummaryMarker(ctx, `feed_id = ? AND summary_model = 'skipped'`, feedID)
+}
+
+// resetSummaryMarker selects the ids of articles matching where, then clears
+// summary_model and summary on those same rows, returning the ids so the caller
+// can re-enqueue them. Returns nil (no UPDATE issued) when nothing matches.
+func (s *Store) resetSummaryMarker(ctx context.Context, where string, args ...any) ([]int64, error) {
+	ids, err := queryColumn[int64](ctx, s.DB, `SELECT id FROM articles WHERE `+where, args...)
 	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	if _, err := s.DB.ExecContext(ctx,
-		`UPDATE articles SET summary_model = NULL, summary = '' WHERE feed_id = ? AND summary_model = 'skipped'`,
-		feedID); err != nil {
+		`UPDATE articles SET summary_model = NULL, summary = '' WHERE `+where, args...); err != nil {
 		return nil, err
 	}
 	return ids, nil
@@ -669,6 +521,38 @@ type ListArticlesQuery struct {
 const summaryProjection = `CASE WHEN s.summarize = 0 THEN '' ELSE IFNULL(a.summary,'') END, ` +
 	`CASE WHEN s.summarize = 0 THEN '' ELSE IFNULL(a.summary_model,'') END`
 
+// withCleanedHTML is the cleaned_html expression for articleViewCols. Search
+// passes an empty SQL string literal instead, so its hits never carry the
+// cleaned body.
+const withCleanedHTML = `IFNULL(a.cleaned_html,'')`
+
+// articleViewCols is the ArticleView projection shared by GetArticleForUser,
+// ListArticles and Search, in scanArticleView's order. Parameterless for the
+// same reason as summaryProjection; it needs aliases `a`, `s` and `st`.
+func articleViewCols(cleanedHTML string) string {
+	return `a.id, a.feed_id, a.guid, IFNULL(a.url,''), a.title, IFNULL(a.author,''),
+       IFNULL(a.content_html,''), IFNULL(a.content_text,''), ` + cleanedHTML + `,
+       ` + summaryProjection + `,
+       IFNULL(a.image_url,''), IFNULL(a.published_at,0),
+       a.fetched_at, a.content_hash, IFNULL(a.tags,''),
+       IFNULL(st.is_read,0), IFNULL(st.is_starred,0), IFNULL(st.is_later,0)`
+}
+
+// scanArticleView scans an articleViewCols row into v. extra receives any
+// call-specific trailing columns (dup_count, rank).
+func scanArticleView(row scannable, v *models.ArticleView, extra ...any) error {
+	var ir, is, il int
+	dest := append([]any{&v.ID, &v.FeedID, &v.GUID, &v.URL, &v.Title, &v.Author,
+		&v.ContentHTML, &v.ContentText, &v.CleanedHTML, &v.Summary, &v.SummaryModel,
+		&v.ImageURL, &v.PublishedAt, &v.FetchedAt, &v.ContentHash, &v.Tags,
+		&ir, &is, &il}, extra...)
+	err := row.Scan(dest...)
+	v.IsRead = ir == 1
+	v.IsStarred = is == 1
+	v.IsLater = il == 1
+	return err
+}
+
 // summaryGate returns the predicate deciding whether an article is visible
 // under the AI-summary gate, for the given table alias, plus its args.
 //
@@ -701,6 +585,8 @@ func summaryGate(alias string, graceBefore int64) (string, []any) {
 // that via ListArticles.
 func (s *Store) buildArticleFilter(userID int64, q ListArticlesQuery, withCursor bool) (from, where string, args []any) {
 	var conds []string
+	// Tags are stored normalized, so ?tag=AI must match the stored "ai".
+	q.Tag = normalizeTag(q.Tag)
 
 	// Source clause: shared-with-me uses a different join; other views all
 	// scope to the user's subscriptions.
@@ -717,11 +603,13 @@ LEFT JOIN article_state st ON st.article_id = a.id AND st.user_id = ?`
 		// join is still needed, LEFT and optional, because summaryProjection
 		// reads `s.summarize`: a subscriber who opted out stays opted out here,
 		// and a non-subscriber's NULL falls through to the summary being shown.
+		// EXISTS rather than a JOIN on shares: shares has no unique constraint,
+		// so the same article shared twice would otherwise list (and count) twice.
 		from = `
 FROM articles a
-JOIN shares sh ON sh.article_id = a.id AND sh.to_user = ?
 LEFT JOIN subscriptions s ON s.feed_id = a.feed_id AND s.user_id = ?
 LEFT JOIN article_state st ON st.article_id = a.id AND st.user_id = ?`
+		conds = append(conds, "EXISTS (SELECT 1 FROM shares sh WHERE sh.article_id = a.id AND sh.to_user = ?)")
 		args = args[:0]
 		args = append(args, userID, userID, userID)
 	case "starred":
@@ -909,12 +797,7 @@ func (s *Store) ListArticles(ctx context.Context, userID int64, q ListArticlesQu
 	// tells the SPA "this article also appeared in N other feeds you follow"
 	// and lets it render a pill.
 	query := fmt.Sprintf(`
-SELECT a.id, a.feed_id, a.guid, IFNULL(a.url,''), a.title, IFNULL(a.author,''),
-       IFNULL(a.content_html,''), IFNULL(a.content_text,''), IFNULL(a.cleaned_html,''),
-       `+summaryProjection+`,
-       IFNULL(a.image_url,''), IFNULL(a.published_at,0),
-       a.fetched_at, a.content_hash, IFNULL(a.tags,''),
-       IFNULL(st.is_read,0), IFNULL(st.is_starred,0), IFNULL(st.is_later,0),
+SELECT `+articleViewCols(withCleanedHTML)+`,
        CASE WHEN IFNULL(a.cluster_id,'') = '' AND IFNULL(a.title_fingerprint,'') = '' THEN 0 ELSE (
            SELECT COUNT(*) FROM articles a4
            JOIN subscriptions s4 ON s4.feed_id = a4.feed_id AND s4.user_id = ?
@@ -936,27 +819,11 @@ LIMIT ?`, from, where)
 	args = append([]any{userID}, args...)
 	args = append(args, q.Limit)
 
-	rows, err := s.reader().QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []models.ArticleView
-	for rows.Next() {
+	return queryAll(ctx, s.reader(), func(r scannable) (models.ArticleView, error) {
 		var v models.ArticleView
-		var ir, is, il int
-		if err := rows.Scan(&v.ID, &v.FeedID, &v.GUID, &v.URL, &v.Title, &v.Author,
-			&v.ContentHTML, &v.ContentText, &v.CleanedHTML, &v.Summary, &v.SummaryModel,
-			&v.ImageURL, &v.PublishedAt, &v.FetchedAt, &v.ContentHash, &v.Tags,
-			&ir, &is, &il, &v.DupCount); err != nil {
-			return nil, err
-		}
-		v.IsRead = ir == 1
-		v.IsStarred = is == 1
-		v.IsLater = il == 1
-		out = append(out, v)
-	}
-	return out, rows.Err()
+		err := scanArticleView(r, &v, &v.DupCount)
+		return v, err
+	}, query, args...)
 }
 
 // CountArticles returns how many articles match the same filter ListArticles
@@ -1130,29 +997,7 @@ WHERE sub.muted = 0
 // (the SPA treats a missing key as zero). q.Unread is forced on; pass
 // FreshAfter / OnlySummarized to scope the window + summary gate.
 func (s *Store) CountUnreadByCategory(ctx context.Context, userID int64, q ListArticlesQuery) (map[int64]int, error) {
-	q.Unread = true
-	from, where, args := s.buildArticleFilter(userID, q, false)
-	if where == "" {
-		where = "WHERE s.category_id IS NOT NULL"
-	} else {
-		where += " AND s.category_id IS NOT NULL"
-	}
-	rows, err := s.reader().QueryContext(ctx,
-		fmt.Sprintf("SELECT s.category_id, COUNT(*)\n%s\n%s\nGROUP BY s.category_id", from, where), args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[int64]int{}
-	for rows.Next() {
-		var cid int64
-		var n int
-		if err := rows.Scan(&cid, &n); err != nil {
-			return nil, err
-		}
-		out[cid] = n
-	}
-	return out, rows.Err()
+	return s.countUnreadGrouped(ctx, userID, q, "s.category_id", "s.category_id IS NOT NULL")
 }
 
 // CountUnreadByFeed returns deduped unread counts keyed by feed id in a SINGLE
@@ -1164,22 +1009,36 @@ func (s *Store) CountUnreadByCategory(ctx context.Context, userID int64, q ListA
 // matching article appear in the map (the SPA treats a missing key as zero).
 // Pass FreshAfter / OnlySummarized to scope the window + summary gate.
 func (s *Store) CountUnreadByFeed(ctx context.Context, userID int64, q ListArticlesQuery) (map[int64]int, error) {
+	return s.countUnreadGrouped(ctx, userID, q, "a.feed_id", "")
+}
+
+// countUnreadGrouped counts unread articles matching q (via buildArticleFilter,
+// plus extraCond when non-empty) grouped by groupCol. Always returns a non-nil
+// map; groups with no matches are absent.
+func (s *Store) countUnreadGrouped(ctx context.Context, userID int64, q ListArticlesQuery, groupCol, extraCond string) (map[int64]int, error) {
 	q.Unread = true
 	from, where, args := s.buildArticleFilter(userID, q, false)
+	if extraCond != "" {
+		if where == "" {
+			where = "WHERE " + extraCond
+		} else {
+			where += " AND " + extraCond
+		}
+	}
 	rows, err := s.reader().QueryContext(ctx,
-		fmt.Sprintf("SELECT a.feed_id, COUNT(*)\n%s\n%s\nGROUP BY a.feed_id", from, where), args...)
+		fmt.Sprintf("SELECT %s, COUNT(*)\n%s\n%s\nGROUP BY %s", groupCol, from, where, groupCol), args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[int64]int{}
 	for rows.Next() {
-		var fid int64
+		var id int64
 		var n int
-		if err := rows.Scan(&fid, &n); err != nil {
+		if err := rows.Scan(&id, &n); err != nil {
 			return nil, err
 		}
-		out[fid] = n
+		out[id] = n
 	}
 	return out, rows.Err()
 }

@@ -138,48 +138,67 @@ const (
 	WindowHoursCeil  = RetentionHours
 )
 
-func clampInt(n, lo, hi int) int {
-	if n < lo {
-		return lo
+// resolveClamped returns the stored int for key when it parses and is at least
+// minValid, else fallback; either way clamped to [lo, hi].
+func (s *Store) resolveClamped(ctx context.Context, key string, fallback, lo, hi, minValid int) int {
+	n := fallback
+	if v, _ := s.GetAppSetting(ctx, key); v != "" {
+		if stored, err := strconv.Atoi(v); err == nil && stored >= minValid {
+			n = stored
+		}
 	}
-	if n > hi {
-		return hi
+	return max(lo, min(n, hi))
+}
+
+// putClamped persists n for key after clamping it to [lo, hi].
+func (s *Store) putClamped(ctx context.Context, key string, n, lo, hi int) error {
+	return s.PutAppSetting(ctx, key, strconv.Itoa(max(lo, min(n, hi))))
+}
+
+// resolveBool returns the boolean stored under key ("1"/"true"/"yes"/"on" or
+// "0"/"false"/"no"/"off", case-insensitive), else fallback when the row is
+// unset or unrecognized.
+func (s *Store) resolveBool(ctx context.Context, key string, fallback bool) bool {
+	if v, _ := s.GetAppSetting(ctx, key); v != "" {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
+		}
 	}
-	return n
+	return fallback
+}
+
+// putBool persists on as "1" or "0".
+func (s *Store) putBool(ctx context.Context, key string, on bool) error {
+	v := "0"
+	if on {
+		v = "1"
+	}
+	return s.PutAppSetting(ctx, key, v)
 }
 
 // ResolveReadingWindowHours returns the effective reading-view window in hours
 // (DB row wins, clamped to [WindowHoursFloor, WindowHoursCeil]), else fallback.
 func (s *Store) ResolveReadingWindowHours(ctx context.Context, fallback int) int {
-	if v, _ := s.GetAppSetting(ctx, keyReadingWindowHours); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return clampInt(n, WindowHoursFloor, WindowHoursCeil)
-		}
-	}
-	return clampInt(fallback, WindowHoursFloor, WindowHoursCeil)
+	return s.resolveClamped(ctx, keyReadingWindowHours, fallback, WindowHoursFloor, WindowHoursCeil, 1)
 }
 
 // PutReadingWindowHours persists the reading-view window (clamped).
 func (s *Store) PutReadingWindowHours(ctx context.Context, n int) error {
-	n = clampInt(n, WindowHoursFloor, WindowHoursCeil)
-	return s.PutAppSetting(ctx, keyReadingWindowHours, strconv.Itoa(n))
+	return s.putClamped(ctx, keyReadingWindowHours, n, WindowHoursFloor, WindowHoursCeil)
 }
 
 // ResolveSearchWindowHours returns the effective search window in hours (DB
 // row wins, clamped to [WindowHoursFloor, WindowHoursCeil]), else fallback.
 func (s *Store) ResolveSearchWindowHours(ctx context.Context, fallback int) int {
-	if v, _ := s.GetAppSetting(ctx, keySearchWindowHours); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return clampInt(n, WindowHoursFloor, WindowHoursCeil)
-		}
-	}
-	return clampInt(fallback, WindowHoursFloor, WindowHoursCeil)
+	return s.resolveClamped(ctx, keySearchWindowHours, fallback, WindowHoursFloor, WindowHoursCeil, 1)
 }
 
 // PutSearchWindowHours persists the search window (clamped).
 func (s *Store) PutSearchWindowHours(ctx context.Context, n int) error {
-	n = clampInt(n, WindowHoursFloor, WindowHoursCeil)
-	return s.PutAppSetting(ctx, keySearchWindowHours, strconv.Itoa(n))
+	return s.putClamped(ctx, keySearchWindowHours, n, WindowHoursFloor, WindowHoursCeil)
 }
 
 // ResolvePollMinInterval returns the admin-set minimum fetch interval from
@@ -187,7 +206,7 @@ func (s *Store) PutSearchWindowHours(ctx context.Context, n int) error {
 func (s *Store) ResolvePollMinInterval(ctx context.Context, fallback time.Duration) time.Duration {
 	if v, _ := s.GetAppSetting(ctx, keyPollMinIntervalSeconds); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
-			return clampDuration(time.Duration(n)*time.Second, PollMinIntervalFloor, PollMinIntervalCeil)
+			return max(PollMinIntervalFloor, min(time.Duration(n)*time.Second, PollMinIntervalCeil))
 		}
 	}
 	return fallback
@@ -196,18 +215,8 @@ func (s *Store) ResolvePollMinInterval(ctx context.Context, fallback time.Durati
 // PutPollMinInterval persists the minimum fetch interval (clamped to the hard
 // bounds), stored as whole seconds.
 func (s *Store) PutPollMinInterval(ctx context.Context, d time.Duration) error {
-	d = clampDuration(d, PollMinIntervalFloor, PollMinIntervalCeil)
+	d = max(PollMinIntervalFloor, min(d, PollMinIntervalCeil))
 	return s.PutAppSetting(ctx, keyPollMinIntervalSeconds, strconv.FormatInt(int64(d.Seconds()), 10))
-}
-
-func clampDuration(d, lo, hi time.Duration) time.Duration {
-	if d < lo {
-		return lo
-	}
-	if d > hi {
-		return hi
-	}
-	return d
 }
 
 // SMTPSettings mirrors the shape of digest.SMTPConfig — kept here so the store
@@ -246,15 +255,7 @@ func (s *Store) ResolveSMTPSettings(ctx context.Context, fallback SMTPSettings) 
 	if v, _ := s.GetAppSetting(ctx, keySMTPFrom); v != "" {
 		out.From = v
 	}
-	if v, _ := s.GetAppSetting(ctx, keySMTPStartTLS); v != "" {
-		// Accept "1"/"0"/"true"/"false".
-		switch strings.ToLower(v) {
-		case "1", "true", "yes", "on":
-			out.StartTLS = true
-		case "0", "false", "no", "off":
-			out.StartTLS = false
-		}
-	}
+	out.StartTLS = s.resolveBool(ctx, keySMTPStartTLS, fallback.StartTLS)
 	return out
 }
 
@@ -309,11 +310,7 @@ func (s *Store) PutSMTPSettings(ctx context.Context, u SMTPUpdate) error {
 		}
 	}
 	if u.StartTLS != nil {
-		v := "0"
-		if *u.StartTLS {
-			v = "1"
-		}
-		if err := s.PutAppSetting(ctx, keySMTPStartTLS, v); err != nil {
+		if err := s.putBool(ctx, keySMTPStartTLS, *u.StartTLS); err != nil {
 			return err
 		}
 	}
@@ -323,22 +320,24 @@ func (s *Store) PutSMTPSettings(ctx context.Context, u SMTPUpdate) error {
 // ResolveBacklogHours returns the effective initial-ingest backlog window in
 // hours. The DB row wins if set; otherwise the env-derived fallback (typically
 // DefaultInitialBacklogHours). 0 means "no gate" — feeds ingest their full
-// upstream history on first fetch.
+// upstream history on first fetch. The result is capped at RetentionHours: the
+// poller skips older entries regardless, and the poller's hours*time.Hour
+// overflows into a future cutoff (dropping every entry) for huge values.
 func (s *Store) ResolveBacklogHours(ctx context.Context, fallback int) int {
+	n := fallback
 	if v, _ := s.GetAppSetting(ctx, keyInitialBacklogHours); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			return n
+		if stored, err := strconv.Atoi(v); err == nil && stored >= 0 {
+			n = stored
 		}
 	}
-	return fallback
+	return min(n, RetentionHours)
 }
 
-// PutBacklogHours persists the new window. Negative inputs are rejected by
-// the caller's HTTP-layer validation; we coerce here for safety.
+// PutBacklogHours persists the new window. Out-of-range inputs are rejected by
+// the caller's HTTP-layer validation; we clamp to [0, RetentionHours] here for
+// safety.
 func (s *Store) PutBacklogHours(ctx context.Context, n int) error {
-	if n < 0 {
-		n = 0
-	}
+	n = max(0, min(n, RetentionHours))
 	return s.PutAppSetting(ctx, keyInitialBacklogHours, strconv.Itoa(n))
 }
 
@@ -346,48 +345,24 @@ func (s *Store) PutBacklogHours(ctx context.Context, n int) error {
 // fallback (derived from EMBER_DISABLE_UPDATE_CHECK) applies until an admin
 // sets an explicit value via Settings.
 func (s *Store) ResolveUpdateCheckEnabled(ctx context.Context, fallback bool) bool {
-	if v, _ := s.GetAppSetting(ctx, keyUpdateCheckEnabled); v != "" {
-		switch strings.ToLower(v) {
-		case "1", "true", "yes", "on":
-			return true
-		case "0", "false", "no", "off":
-			return false
-		}
-	}
-	return fallback
+	return s.resolveBool(ctx, keyUpdateCheckEnabled, fallback)
 }
 
 // PutUpdateCheckEnabled persists the admin's explicit on/off choice.
 func (s *Store) PutUpdateCheckEnabled(ctx context.Context, on bool) error {
-	v := "0"
-	if on {
-		v = "1"
-	}
-	return s.PutAppSetting(ctx, keyUpdateCheckEnabled, v)
+	return s.putBool(ctx, keyUpdateCheckEnabled, on)
 }
 
 // ResolveSummariesEnabled reports whether AI summarization should run. The
 // fallback (derived from EMBER_DISABLE_SUMMARIES) applies until an admin sets
 // an explicit value via Settings.
 func (s *Store) ResolveSummariesEnabled(ctx context.Context, fallback bool) bool {
-	if v, _ := s.GetAppSetting(ctx, keySummariesEnabled); v != "" {
-		switch strings.ToLower(v) {
-		case "1", "true", "yes", "on":
-			return true
-		case "0", "false", "no", "off":
-			return false
-		}
-	}
-	return fallback
+	return s.resolveBool(ctx, keySummariesEnabled, fallback)
 }
 
 // PutSummariesEnabled persists the admin's explicit on/off choice.
 func (s *Store) PutSummariesEnabled(ctx context.Context, on bool) error {
-	v := "0"
-	if on {
-		v = "1"
-	}
-	return s.PutAppSetting(ctx, keySummariesEnabled, v)
+	return s.putBool(ctx, keySummariesEnabled, on)
 }
 
 // ResolveSummarizeMode returns the effective server-wide summarization mode:
@@ -424,60 +399,36 @@ func (s *Store) PutSummarizeMode(ctx context.Context, mode string) error {
 // to be re-enrolled, so turning it on is an operator decision made once every
 // registered passkey is known to verify.
 func (s *Store) ResolvePasskeyRequireUV(ctx context.Context, fallback bool) bool {
-	if v, _ := s.GetAppSetting(ctx, keyPasskeyRequireUV); v != "" {
-		switch strings.ToLower(v) {
-		case "1", "true", "yes", "on":
-			return true
-		case "0", "false", "no", "off":
-			return false
-		}
-	}
-	return fallback
+	return s.resolveBool(ctx, keyPasskeyRequireUV, fallback)
 }
 
 // PutPasskeyRequireUV persists the admin's explicit user-verification choice.
 func (s *Store) PutPasskeyRequireUV(ctx context.Context, on bool) error {
-	v := "0"
-	if on {
-		v = "1"
-	}
-	return s.PutAppSetting(ctx, keyPasskeyRequireUV, v)
+	return s.putBool(ctx, keyPasskeyRequireUV, on)
 }
 
 // ResolveSummaryGraceSeconds returns how many seconds an unsummarized article
 // stays hidden before the summary gate lets it through. DB row wins, clamped
 // to [floor, ceil]; otherwise the env-derived fallback (also clamped).
 func (s *Store) ResolveSummaryGraceSeconds(ctx context.Context, fallback int) int {
-	if v, _ := s.GetAppSetting(ctx, keySummaryGraceSeconds); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			return clampInt(n, SummaryGraceSecondsFloor, SummaryGraceSecondsCeil)
-		}
-	}
-	return clampInt(fallback, SummaryGraceSecondsFloor, SummaryGraceSecondsCeil)
+	return s.resolveClamped(ctx, keySummaryGraceSeconds, fallback, SummaryGraceSecondsFloor, SummaryGraceSecondsCeil, 0)
 }
 
 // PutSummaryGraceSeconds persists the summary grace window (clamped).
 func (s *Store) PutSummaryGraceSeconds(ctx context.Context, n int) error {
-	n = clampInt(n, SummaryGraceSecondsFloor, SummaryGraceSecondsCeil)
-	return s.PutAppSetting(ctx, keySummaryGraceSeconds, strconv.Itoa(n))
+	return s.putClamped(ctx, keySummaryGraceSeconds, n, SummaryGraceSecondsFloor, SummaryGraceSecondsCeil)
 }
 
 // ResolveSummaryTimeoutSeconds returns how many seconds one summarization
 // request may run before it is abandoned. DB row wins, clamped to
 // [floor, ceil]; otherwise the env-derived fallback (also clamped).
 func (s *Store) ResolveSummaryTimeoutSeconds(ctx context.Context, fallback int) int {
-	if v, _ := s.GetAppSetting(ctx, keySummaryTimeoutSeconds); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return clampInt(n, SummaryTimeoutSecondsFloor, SummaryTimeoutSecondsCeil)
-		}
-	}
-	return clampInt(fallback, SummaryTimeoutSecondsFloor, SummaryTimeoutSecondsCeil)
+	return s.resolveClamped(ctx, keySummaryTimeoutSeconds, fallback, SummaryTimeoutSecondsFloor, SummaryTimeoutSecondsCeil, 1)
 }
 
 // PutSummaryTimeoutSeconds persists the request timeout (clamped).
 func (s *Store) PutSummaryTimeoutSeconds(ctx context.Context, n int) error {
-	n = clampInt(n, SummaryTimeoutSecondsFloor, SummaryTimeoutSecondsCeil)
-	return s.PutAppSetting(ctx, keySummaryTimeoutSeconds, strconv.Itoa(n))
+	return s.putClamped(ctx, keySummaryTimeoutSeconds, n, SummaryTimeoutSecondsFloor, SummaryTimeoutSecondsCeil)
 }
 
 // BackendSettings is the resolved summarization backend configuration: which

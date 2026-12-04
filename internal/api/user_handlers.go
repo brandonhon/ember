@@ -133,10 +133,14 @@ func (d *Dependencies) handleUpdateUser(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// If the admin changed this user's password, invalidate any sessions
-	// they have open. When the admin changed their OWN password, that sweep
-	// includes the session making this request, so re-issue one for this
-	// browser the way handleChangePassword does.
+	// they have open, and their Fever key. When the admin changed their OWN
+	// password, that sweep includes the session making this request, so
+	// re-issue one for this browser the way handleChangePassword does.
 	if req.Password != nil {
+		if _, err := d.rotateFeverToken(r.Context(), id); err != nil {
+			internalError(w, "admin-password-change/rotate-fever-token", err)
+			return
+		}
 		if err := d.Auth.DeleteUserSessions(r.Context(), id); err != nil {
 			internalError(w, "admin-password-change/delete-sessions", err)
 			return

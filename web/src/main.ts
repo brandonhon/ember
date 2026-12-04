@@ -1,10 +1,15 @@
 import { mount } from "svelte";
 import App from "./App.svelte";
-import { DEMO, installDemo } from "./demo/demo";
+import { DEMO } from "./demo/demo";
 
 // Demo mode: install the in-memory /api shim BEFORE App mounts (App.onMount
-// immediately fetches /api/me + /api/branding). No-op outside demo builds.
-installDemo();
+// immediately fetches /api/me + /api/branding). The condition is the raw
+// build-time constant (not DEMO) so the minifier folds it to `false` in a
+// normal build and drops the import — the shim and its seed data never ship.
+if (import.meta.env.VITE_DEMO_MODE === "1") {
+  const { installDemo } = await import("./demo/shim");
+  installDemo();
+}
 
 const target = document.getElementById("app");
 if (!target) {

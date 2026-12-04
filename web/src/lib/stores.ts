@@ -72,6 +72,7 @@ export async function logout(): Promise<void> {
     await api.logout();
   } finally {
     user.set(null);
+    resetSession();
   }
 }
 
@@ -328,6 +329,17 @@ export function isBacklogView(view: ActiveView): boolean {
   return view.kind === "smart" && (view.view === "fresh" || view.view === "unread");
 }
 
+// Per-article mutation stamps. A poll's top page is a snapshot taken when the
+// request was sent; a star/read/later flip the user makes while it is in
+// flight is newer than that snapshot, so the merge must keep the local copy
+// of any article stamped after the poll started.
+let mutationEpoch = 0;
+const mutatedAt = new Map<number, number>();
+function markMutated(ids: number[]): void {
+  mutationEpoch++;
+  for (const id of ids) mutatedAt.set(id, mutationEpoch);
+}
+
 // pollForNewArticles fetches the current view's top page and merges any
 // articles whose id is higher than the current top into the store. Runs
 // every 30s while the tab is visible; the user never has to refresh.
@@ -338,6 +350,7 @@ export async function pollForNewArticles(opts: { immediate?: boolean } = {}): Pr
   if (view.kind === "search") return 0;
   if (get(articles).loading) return 0;
   const seq = articlesLoadSeq;
+  const pollEpoch = mutationEpoch;
   try {
     const q = queryForView(view);
     const res = await api.listArticles({ ...q });
@@ -345,6 +358,7 @@ export async function pollForNewArticles(opts: { immediate?: boolean } = {}): Pr
     // request was in flight owns the list now — merging this stale top page
     // would replace another view's items or drop an appended page.
     if (seq !== articlesLoadSeq || get(activeView) !== view) return 0;
+    const changedSince = (id: number) => (mutatedAt.get(id) ?? 0) > pollEpoch;
     const fresh = res.data ?? [];
     const current = get(articles);
     if (fresh.length === 0 && current.items.length === 0) return 0;
@@ -361,7 +375,7 @@ export async function pollForNewArticles(opts: { immediate?: boolean } = {}): Pr
       const freshById = new Map(fresh.map((a) => [a.id, a]));
       articles.update((s) => ({
         ...s,
-        items: s.items.map((a) => freshById.get(a.id) ?? a),
+        items: s.items.map((a) => (changedSince(a.id) ? a : freshById.get(a.id) ?? a)),
         loading: false,
         err: undefined,
       }));
@@ -389,8 +403,10 @@ export async function pollForNewArticles(opts: { immediate?: boolean } = {}): Pr
     const newCount = fresh.reduce((n, a) => (have.has(a.id) ? n : n + 1), 0);
     const freshIds = new Set(fresh.map((a) => a.id));
     articles.update((s) => {
+      const localById = new Map(s.items.map((a) => [a.id, a]));
+      const top = fresh.map((a) => (changedSince(a.id) ? localById.get(a.id) ?? a : a));
       const kept = s.items.filter((a) => !freshIds.has(a.id));
-      const merged = [...fresh, ...kept].sort((a, b) => {
+      const merged = [...top, ...kept].sort((a, b) => {
         const aPub = a.published_at ?? 0;
         const bPub = b.published_at ?? 0;
         if (bPub !== aPub) return bPub - aPub;
@@ -415,6 +431,14 @@ export async function pollForNewArticles(opts: { immediate?: boolean } = {}): Pr
 // also checks it to drop a top page that a load overtook.
 let articlesLoadSeq = 0;
 
+// A failed Load more keeps the pages already shown. A failed full load must
+// drop them: they belong to the previous view, and leaving them would render
+// that view's cards under the new view's header.
+function loadFailed(s: ArticleListState, append: boolean, err: unknown): ArticleListState {
+  if (append) return { ...s, loading: false, err: String(err) };
+  return { items: [], loading: false, hasMore: false, err: String(err) };
+}
+
 export async function loadArticles(view: ActiveView, append = false): Promise<void> {
   const seq = ++articlesLoadSeq;
   articles.update((s) => ({ ...s, loading: true, err: undefined }));
@@ -436,7 +460,7 @@ export async function loadArticles(view: ActiveView, append = false): Promise<vo
       if (!append) clearNewArticleBacklog();
     } catch (err) {
       if (seq !== articlesLoadSeq) return;
-      articles.update((s) => ({ ...s, loading: false, err: String(err) }));
+      articles.update((s) => loadFailed(s, append, err));
     }
     return;
   }
@@ -472,7 +496,7 @@ export async function loadArticles(view: ActiveView, append = false): Promise<vo
     }
   } catch (err) {
     if (seq !== articlesLoadSeq) return;
-    articles.update((s) => ({ ...s, loading: false, err: String(err) }));
+    articles.update((s) => loadFailed(s, append, err));
   }
 }
 
@@ -511,6 +535,45 @@ function scheduleCountReconcile(includeFeeds: boolean): void {
     }
     void refreshSmartCounts();
   }, 1000);
+}
+
+// resetSession drops everything tied to the signed-out user so the next login
+// (possibly a different account on the same tab) starts clean: App.svelte
+// reloads `activeView` on login, so a leftover search would replay the previous
+// user's query, and their cards/badges would show until the new load landed.
+// Bumping both sequence counters makes any request still in flight for the old
+// session drop its response instead of writing it into the new one.
+export function resetSession(): void {
+  articlesLoadSeq++;
+  smartCountsSeq++;
+  if (countReconcileTimer) clearTimeout(countReconcileTimer);
+  countReconcileTimer = null;
+  reconcileFeeds = false;
+  activeView.set({ kind: "smart", view: "fresh" });
+  selectedArticleId.set(null);
+  articles.set({ items: [], loading: false, hasMore: false });
+  feeds.set([]);
+  categories.set([]);
+  boards.set([]);
+  savedSearches.set([]);
+  smartCounts.set(EMPTY_SMART_COUNTS);
+  feverAPIKey.set("");
+  updateInfo.set(null);
+  clearNewArticleBacklog();
+  mutatedAt.clear();
+  clearApiCache();
+}
+
+// The service worker (public/sw.js) keeps network-first copies of
+// /api/articles* and /api/feeds* in its `<version>-api` cache for offline
+// reading. Those are per-user responses, so drop them when the session ends.
+function clearApiCache(): void {
+  const c = globalThis.caches;
+  if (!c) return;
+  void c
+    .keys()
+    .then((keys) => Promise.all(keys.filter((k) => k.endsWith("-api")).map((k) => c.delete(k))))
+    .catch(() => {});
 }
 
 // Read/star toggles update the local list optimistically so the UI feels snappy.
@@ -563,6 +626,7 @@ export async function setRead(
     feedDelta.set(a.feed_id, (feedDelta.get(a.feed_id) ?? 0) + 1);
   }
 
+  markMutated(ids);
   articles.update((s) => ({
     ...s,
     items: s.items.map((a) => (ids.includes(a.id) ? { ...a, is_read: read } : a)),
@@ -631,11 +695,15 @@ export async function setRead(
 export async function toggleStar(id: number, value: boolean): Promise<void> {
   const prev = get(articles).items.find((a) => a.id === id);
   const delta = prev ? (value === !!prev.is_starred ? 0 : value ? 1 : -1) : 0;
+  markMutated([id]);
   articles.update((s) => ({
     ...s,
     items: s.items.map((a) => (a.id === id ? { ...a, is_starred: value } : a)),
   }));
   if (delta !== 0) {
+    // Drop any count fetch issued before this toggle: it predates the change
+    // and would revert the optimistic bump. The reconcile below re-pulls.
+    smartCountsSeq++;
     smartCounts.update((c) => ({ ...c, starred: Math.max(0, c.starred + delta) }));
   }
   try {
@@ -651,16 +719,21 @@ export async function toggleStar(id: number, value: boolean): Promise<void> {
     }
     throw err;
   }
+  scheduleCountReconcile(false);
 }
 
 export async function toggleLater(id: number, value: boolean): Promise<void> {
   const prev = get(articles).items.find((a) => a.id === id);
   const delta = prev ? (value === !!prev.is_later ? 0 : value ? 1 : -1) : 0;
+  markMutated([id]);
   articles.update((s) => ({
     ...s,
     items: s.items.map((a) => (a.id === id ? { ...a, is_later: value } : a)),
   }));
   if (delta !== 0) {
+    // Drop any count fetch issued before this toggle: it predates the change
+    // and would revert the optimistic bump. The reconcile below re-pulls.
+    smartCountsSeq++;
     smartCounts.update((c) => ({ ...c, later: Math.max(0, c.later + delta) }));
   }
   try {
@@ -675,4 +748,5 @@ export async function toggleLater(id: number, value: boolean): Promise<void> {
     }
     throw err;
   }
+  scheduleCountReconcile(false);
 }

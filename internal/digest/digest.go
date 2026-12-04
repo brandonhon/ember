@@ -258,26 +258,32 @@ func (s *Sender) send(from, to string, msg []byte) error {
 			return errors.New("digest: plain SMTP (StartTLS off) is only allowed to a loopback host; " +
 				"enable StartTLS for a remote relay")
 		}
-		auth := s.smtpAuth()
-		return smtp.SendMail(addr, auth, from, []string{to}, msg)
 	}
-	c, err := smtp.Dial(addr)
+	c, err := dialSMTP(addr, s.SMTP.Host)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
-	if err := c.Hello("ember"); err != nil {
-		return err
-	}
-	// StartTLS:true means "require TLS or fail" — never silently send
-	// credentials/body in plaintext. A server that doesn't advertise STARTTLS
-	// (or a MitM that stripped it from the EHLO response) must be an error, not
-	// a downgrade.
-	if ok, _ := c.Extension("STARTTLS"); !ok {
-		return errors.New("digest: SMTP server did not offer STARTTLS but StartTLS is required")
-	}
-	if err := c.StartTLS(&tls.Config{ServerName: s.SMTP.Host, MinVersion: tls.VersionTLS12}); err != nil {
-		return err
+	if s.SMTP.StartTLS {
+		if err := c.Hello("ember"); err != nil {
+			return err
+		}
+		// StartTLS:true means "require TLS or fail" — never silently send
+		// credentials/body in plaintext. A server that doesn't advertise STARTTLS
+		// (or a MitM that stripped it from the EHLO response) must be an error, not
+		// a downgrade.
+		if ok, _ := c.Extension("STARTTLS"); !ok {
+			return errors.New("digest: SMTP server did not offer STARTTLS but StartTLS is required")
+		}
+		if err := c.StartTLS(&tls.Config{ServerName: s.SMTP.Host, MinVersion: tls.VersionTLS12}); err != nil {
+			return err
+		}
+	} else if ok, _ := c.Extension("STARTTLS"); ok {
+		// The loopback plain path used smtp.SendMail, which upgrades
+		// opportunistically when offered; keep doing so.
+		if err := c.StartTLS(&tls.Config{ServerName: s.SMTP.Host}); err != nil {
+			return err
+		}
 	}
 	if auth := s.smtpAuth(); auth != nil {
 		if err := c.Auth(auth); err != nil {
@@ -301,6 +307,33 @@ func (s *Sender) send(from, to string, msg []byte) error {
 		return err
 	}
 	return c.Quit()
+}
+
+// SMTP timeouts. smtp.Dial / smtp.SendMail have none, so a relay that
+// accepts the connection and then stalls would hang the digest goroutine
+// and the admin "test SMTP" request forever. Vars so tests can shorten them.
+var (
+	smtpDialTimeout    = 30 * time.Second
+	smtpSessionTimeout = 2 * time.Minute
+)
+
+// dialSMTP connects with a dial timeout and puts an overall deadline on the
+// whole session before handing the conn to the SMTP client.
+func dialSMTP(addr, host string) (*smtp.Client, error) {
+	conn, err := (&net.Dialer{Timeout: smtpDialTimeout}).Dial("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.SetDeadline(time.Now().Add(smtpSessionTimeout)); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	c, err := smtp.NewClient(conn, host)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return c, nil
 }
 
 func (s *Sender) smtpAuth() smtp.Auth {

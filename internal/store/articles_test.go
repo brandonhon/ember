@@ -675,3 +675,71 @@ func TestMarkUnsummarizedDisabled_HealsOnlyUnstamped(t *testing.T) {
 		}
 	}
 }
+
+// Pins CountUnreadByCategory directly: one key per folder with unread
+// articles, uncategorized feeds and fully-read folders absent, read articles
+// not counted, and a non-nil empty map when nothing matches.
+func TestCountUnreadByCategory(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	u, _ := s.CreateUser(ctx, models.User{Username: "u", PasswordHash: "h"})
+
+	empty, err := s.CountUnreadByCategory(ctx, u.ID, ListArticlesQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("no subscriptions: got %#v, want a non-nil empty map", empty)
+	}
+
+	catA, _ := s.CreateCategory(ctx, models.Category{UserID: u.ID, Name: "A"})
+	catB, _ := s.CreateCategory(ctx, models.Category{UserID: u.ID, Name: "B"})
+	catRead, _ := s.CreateCategory(ctx, models.Category{UserID: u.ID, Name: "AllRead"})
+	sub := func(name string, cat *int64) int64 {
+		f, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://" + name + ".test/feed", Title: name})
+		if _, err := s.Subscribe(ctx, models.Subscription{UserID: u.ID, FeedID: f.ID, CategoryID: cat}); err != nil {
+			t.Fatal(err)
+		}
+		return f.ID
+	}
+	fa1, fa2 := sub("a1", &catA.ID), sub("a2", &catA.ID)
+	fb := sub("b", &catB.ID)
+	fr := sub("r", &catRead.ID)
+	fnone := sub("none", nil)
+
+	n := 0
+	add := func(feedID int64) int64 {
+		n++
+		g := fmt.Sprintf("g%d", n)
+		a, _, err := s.UpsertArticle(ctx, mkArticle(feedID, g, "t"+g, "h"+g, 1000+int64(n)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.ID
+	}
+	add(fa1)
+	add(fa1)
+	add(fa2)
+	readA := add(fa2)
+	add(fb)
+	readR := add(fr)
+	add(fnone)
+	if err := s.SetRead(ctx, u.ID, []int64{readA, readR}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.CountUnreadByCategory(ctx, u.ID, ListArticlesQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[int64]int{catA.ID: 3, catB.ID: 1}
+	if len(got) != len(want) || got[catA.ID] != 3 || got[catB.ID] != 1 {
+		t.Errorf("got %v, want %v", got, want)
+	}
+
+	// q.Unread is forced on even when the caller leaves it false, and the
+	// window predicate from buildArticleFilter applies.
+	if got, _ := s.CountUnreadByCategory(ctx, u.ID, ListArticlesQuery{FreshAfter: 1004}); len(got) != 1 || got[catB.ID] != 1 {
+		t.Errorf("FreshAfter=1004: got %v, want map[%d:1]", got, catB.ID)
+	}
+}

@@ -60,7 +60,7 @@ func (s *Store) UnreadCutoff(ctx context.Context, userID int64) int64 {
 
 // PruneArticles deletes articles older than olderThan (by published_at, falling
 // back to fetched_at) that are NOT starred, saved-for-later, pinned to a board,
-// or shared. Unlike Cleanup it does NOT VACUUM/optimize — it's the cheap, fixed
+// shared, or tagged. Unlike Cleanup it does NOT VACUUM/optimize — it's the cheap, fixed
 // retention sweep run on a schedule; disk compaction is left to the optional
 // admin Cleanup. Returns the number of rows removed.
 func (s *Store) PruneArticles(ctx context.Context, olderThan time.Duration) (int, error) {
@@ -72,6 +72,7 @@ func (s *Store) PruneArticles(ctx context.Context, olderThan time.Duration) (int
 		  AND id NOT IN (SELECT article_id FROM article_state WHERE is_later = 1)
 		  AND id NOT IN (SELECT article_id FROM board_articles)
 		  AND id NOT IN (SELECT article_id FROM shares)
+		  AND id NOT IN (SELECT article_id FROM article_tags)
 	`, cutoff)
 	if err != nil {
 		return 0, err

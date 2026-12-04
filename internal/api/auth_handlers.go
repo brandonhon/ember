@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -177,6 +178,50 @@ func randomToken() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
+// rotateFeverToken replaces a user's Fever API key with a fresh random one and
+// returns it. The key is a bearer credential readable from /api/me, so every
+// path that revokes sessions on a password change must revoke it too —
+// otherwise whoever once read it keeps /fever access indefinitely.
+func (d *Dependencies) rotateFeverToken(ctx context.Context, userID int64) (string, error) {
+	token, err := randomToken()
+	if err != nil {
+		return "", err
+	}
+	if err := d.Store.SetFeverToken(ctx, userID, token); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+type rotateFeverKeyReq struct {
+	CurrentPassword string `json:"current_password"`
+}
+
+// handleRotateFeverKey issues the caller a new Fever API key, invalidating the
+// old one. Re-authenticates first (throttled like login) so a stolen session
+// can't swap the key out from under the owner's mobile clients.
+func (d *Dependencies) handleRotateFeverKey(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.FromContext(r.Context())
+	var req rotateFeverKeyReq
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	err := d.Auth.Reauthenticate(r.Context(), u, req.CurrentPassword)
+	if writeThrottled(w, err) {
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "current password is wrong")
+		return
+	}
+	token, err := d.rotateFeverToken(r.Context(), u.ID)
+	if err != nil {
+		internalError(w, "fever-key/rotate", err)
+		return
+	}
+	writeData(w, http.StatusOK, map[string]string{"fever_api_key": token}, nil)
+}
+
 // PasswordChangeReq carries the old + new password for a self-service password
 // change.
 type passwordChangeReq struct {
@@ -217,6 +262,10 @@ func (d *Dependencies) handleChangePassword(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if mapStoreError(w, d.Store.UpdateUser(r.Context(), u.ID, store.UpdateUserPatch{PasswordHash: &hash})) {
+		return
+	}
+	if _, err := d.rotateFeverToken(r.Context(), u.ID); err != nil {
+		internalError(w, "password-change/rotate-fever-token", err)
 		return
 	}
 	// Invalidate every existing session for this user. Re-issue one for the

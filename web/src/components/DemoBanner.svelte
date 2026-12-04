@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { DEMO_DATE } from "../demo/demo";
+  import { demoDate } from "../demo/demo";
   // Link back to the docs/landing site (gh-pages root). In the demo build the
   // app is served at /ember/demo/, so ../ lands on /ember/.
   const docsHref = import.meta.env.BASE_URL.replace(/demo\/?$/, "") || "/";
@@ -9,7 +9,7 @@
   <span class="dot" aria-hidden="true"></span>
   <span class="txt">
     <strong>Demo mode</strong>
-    <span class="muted">— data frozen{DEMO_DATE ? ` as of ${DEMO_DATE}` : ""}; changes reset on reload</span>
+    <span class="muted">— data frozen{$demoDate ? ` as of ${$demoDate}` : ""}; changes reset on reload</span>
   </span>
   <a class="cta" href={docsHref}>Self-host&nbsp;→</a>
 </div>

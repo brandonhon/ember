@@ -112,3 +112,35 @@ func TestUpdateFeed_CategoryZeroIsBadRequest(t *testing.T) {
 		t.Errorf("category after clear = %v, want nil", list.Data[0].CategoryID)
 	}
 }
+
+// Editing the URL of someone else's subscription must 404 before any discovery
+// fetch or feed row is created: the stray feed would otherwise be polled.
+func TestUpdateFeed_ForeignURLEditCreatesNoFeed(t *testing.T) {
+	h := newHarness(t)
+	h.seedUser(t, "alice", "p", false)
+	h.seedUser(t, "bob", "p", false)
+	cA := h.login(t, "alice", "p")
+	cB := h.login(t, "bob", "p")
+
+	var added struct {
+		Data struct {
+			Subscription models.Subscription `json:"subscription"`
+		} `json:"data"`
+	}
+	if code := post(t, cB, h.srv.URL+"/api/feeds",
+		map[string]any{"url": "https://b.test/feed"}, &added); code != http.StatusCreated {
+		t.Fatalf("add feed = %d", code)
+	}
+	subURL := fmt.Sprintf("%s/api/feeds/%d", h.srv.URL, added.Data.Subscription.ID)
+
+	if code := patch(t, cA, subURL, map[string]any{"url": "https://stray.test/feed"}, nil); code != http.StatusNotFound {
+		t.Errorf("patch foreign subscription url = %d, want 404", code)
+	}
+	var n int
+	if err := h.store.DB.QueryRow(`SELECT COUNT(*) FROM feeds WHERE url LIKE '%stray.test%'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("foreign URL edit created %d stray feed row(s)", n)
+	}
+}

@@ -240,6 +240,8 @@ func TestFeeds_DueAndFetchUpdate(t *testing.T) {
 	s := NewTest(t)
 	ctx := context.Background()
 	f, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://x.test/feed", Title: "X"})
+	u, _ := s.CreateUser(ctx, models.User{Username: "u", PasswordHash: "h"})
+	_, _ = s.Subscribe(ctx, models.Subscription{UserID: u.ID, FeedID: f.ID})
 
 	// Never-fetched feed counts as due.
 	due, err := s.FeedsDue(ctx, time.Now().Unix(), 10)
@@ -291,5 +293,188 @@ func TestUpdateSubscription_EmptyPatchChecksOwnership(t *testing.T) {
 	}
 	if err := s.UpdateSubscription(ctx, a.ID, 999999, UpdateSubscriptionPatch{}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing subscription, empty patch = %v, want ErrNotFound", err)
+	}
+}
+
+// A last-subscriber unsubscribe must not cascade away a share the recipient
+// still holds (nor the recipient's star on it). The feed row is kept, but it
+// must stop being polled.
+func TestUnsubscribe_KeepsSharedArticleForRecipient(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	alice, _ := s.CreateUser(ctx, models.User{Username: "alice", PasswordHash: "h"})
+	bob, _ := s.CreateUser(ctx, models.User{Username: "bob", PasswordHash: "h"})
+	f, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://x.test/feed", Title: "X"})
+	sub, _ := s.Subscribe(ctx, models.Subscription{UserID: alice.ID, FeedID: f.ID})
+	art, _, _ := s.UpsertArticle(ctx, mkArticle(f.ID, "g1", "Shared", "h1", 1000))
+	if _, err := s.CreateShare(ctx, models.Share{ArticleID: art.ID, FromUser: alice.ID, ToUser: bob.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetStarred(ctx, bob.ID, art.ID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Unsubscribe(ctx, alice.ID, sub.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := s.ListArticles(ctx, bob.ID, ListArticlesQuery{View: "shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].ID != art.ID {
+		t.Fatalf("recipient's shared view after sender unsubscribed = %+v, want the shared article", list)
+	}
+	if st, _ := s.GetState(ctx, bob.ID, art.ID); !st.IsStarred {
+		t.Error("recipient's star was lost")
+	}
+	due, err := s.FeedsDue(ctx, time.Now().Unix()+1e6, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range due {
+		if d.ID == f.ID {
+			t.Error("subscriber-less kept feed must not be polled")
+		}
+	}
+}
+
+// A share keeps a subscriber-less feed (and so the recipient's view of the
+// article) until the share goes away; the sweep then collects the feed.
+func TestUnsubscribe_KeepsFeedWhileArticleShared(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	u, _ := s.CreateUser(ctx, models.User{Username: "u", PasswordHash: "h"})
+	r, _ := s.CreateUser(ctx, models.User{Username: "r", PasswordHash: "h"})
+	f, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://x.test/feed", Title: "X"})
+	sub, _ := s.Subscribe(ctx, models.Subscription{UserID: u.ID, FeedID: f.ID})
+	art, _, _ := s.UpsertArticle(ctx, mkArticle(f.ID, "g1", "T", "h1", 1000))
+	if _, err := s.CreateShare(ctx, models.Share{ArticleID: art.ID, FromUser: u.ID, ToUser: r.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Unsubscribe(ctx, u.ID, sub.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SweepOrphanFeeds(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetArticle(ctx, art.ID); err != nil {
+		t.Fatalf("shared article was deleted with its feed: %v", err)
+	}
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM shares WHERE article_id = ?`, art.ID); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.SweepOrphanFeeds(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetFeed(ctx, f.ID); !errors.Is(err, ErrNotFound) || n != 1 {
+		t.Errorf("unshared subscriber-less feed should be swept: n=%d err=%v", n, err)
+	}
+}
+
+// A former subscriber's own references can no longer be seen once the
+// subscription is gone, so they must not pin the feed in the database.
+func TestUnsubscribe_OwnReferencesDoNotKeepFeed(t *testing.T) {
+	type refFn func(s *Store, ctx context.Context, userID, articleID int64) error
+	cases := map[string]refFn{
+		"star":  func(s *Store, ctx context.Context, u, a int64) error { return s.SetStarred(ctx, u, a, true) },
+		"later": func(s *Store, ctx context.Context, u, a int64) error { return s.SetLater(ctx, u, a, true) },
+		"tag":   func(s *Store, ctx context.Context, u, a int64) error { return s.AddArticleTag(ctx, u, a, "keep") },
+		"board": func(s *Store, ctx context.Context, u, a int64) error {
+			b, err := s.CreateBoard(ctx, models.Board{UserID: u, Name: "b"})
+			if err != nil {
+				return err
+			}
+			return s.AddArticleToBoard(ctx, u, b.ID, a)
+		},
+	}
+	for name, ref := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := NewTest(t)
+			ctx := context.Background()
+			u, _ := s.CreateUser(ctx, models.User{Username: "u", PasswordHash: "h"})
+			f, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://x.test/feed", Title: "X"})
+			sub, _ := s.Subscribe(ctx, models.Subscription{UserID: u.ID, FeedID: f.ID})
+			art, _, _ := s.UpsertArticle(ctx, mkArticle(f.ID, "g1", "T", "h1", 1000))
+			if err := ref(s, ctx, u.ID, art.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Unsubscribe(ctx, u.ID, sub.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.GetFeed(ctx, f.ID); !errors.Is(err, ErrNotFound) {
+				t.Errorf("feed kept by an invisible %s: err=%v", name, err)
+			}
+		})
+	}
+}
+
+// RepointSubscriptionFeed and DeleteUser drop orphaned feeds like Unsubscribe
+// does, so they must apply the same keep-while-shared rule.
+func TestRepointAndDeleteUser_KeepSharedFeed(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	alice, _ := s.CreateUser(ctx, models.User{Username: "alice", PasswordHash: "h"})
+	carol, _ := s.CreateUser(ctx, models.User{Username: "carol", PasswordHash: "h"})
+	old, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://old.test/feed", Title: "Old"})
+	sub, _ := s.Subscribe(ctx, models.Subscription{UserID: alice.ID, FeedID: old.ID})
+	art, _, _ := s.UpsertArticle(ctx, mkArticle(old.ID, "g1", "T", "h1", 1000))
+	if _, err := s.CreateShare(ctx, models.Share{ArticleID: art.ID, FromUser: alice.ID, ToUser: carol.ID}); err != nil {
+		t.Fatal(err)
+	}
+	newFeed, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://new.test/feed", Title: "New"})
+	if err := s.RepointSubscriptionFeed(ctx, alice.ID, sub.ID, newFeed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetArticle(ctx, art.ID); err != nil {
+		t.Errorf("repoint deleted a shared article: %v", err)
+	}
+
+	// alice shares an article from solo to carol, then unsubscribes, leaving
+	// bob as solo's last subscriber. Deleting bob must keep solo while
+	// alice's share stands.
+	bob, _ := s.CreateUser(ctx, models.User{Username: "bob", PasswordHash: "h"})
+	solo, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://solo.test/feed", Title: "Solo"})
+	_, _ = s.Subscribe(ctx, models.Subscription{UserID: bob.ID, FeedID: solo.ID})
+	aliceSolo, _ := s.Subscribe(ctx, models.Subscription{UserID: alice.ID, FeedID: solo.ID})
+	soloArt, _, _ := s.UpsertArticle(ctx, mkArticle(solo.ID, "s1", "S", "hs", 1000))
+	if _, err := s.CreateShare(ctx, models.Share{ArticleID: soloArt.ID, FromUser: alice.ID, ToUser: carol.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Unsubscribe(ctx, alice.ID, aliceSolo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteUser(ctx, bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetArticle(ctx, soloArt.ID); err != nil {
+		t.Errorf("DeleteUser's orphan sweep deleted a shared article: %v", err)
+	}
+}
+
+// Only fetchable feeds are due: an email inbox (kind='email') and a synthetic
+// non-http(s) feed such as the TT-RSS import feed have nothing to poll, even
+// when subscribed and with next_fetch NULL or in the past.
+func TestFeedsDue_SkipsNonFetchableFeeds(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	u, _ := s.CreateUser(ctx, models.User{Username: "u", PasswordHash: "h"})
+	inbox, err := s.EnsureInbox(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imp, _ := s.UpsertFeed(ctx, models.Feed{URL: "ttrss-import://1", Title: "Imported", NextFetch: 1})
+	_, _ = s.Subscribe(ctx, models.Subscription{UserID: u.ID, FeedID: imp.ID})
+	rss, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://x.test/feed", Title: "X"})
+	_, _ = s.Subscribe(ctx, models.Subscription{UserID: u.ID, FeedID: rss.ID})
+
+	due, err := s.FeedsDue(ctx, time.Now().Unix()+1e6, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 1 || due[0].ID != rss.ID {
+		t.Errorf("due = %+v, want only the https feed (inbox feed %d, import feed %d excluded)",
+			due, inbox.FeedID, imp.ID)
 	}
 }

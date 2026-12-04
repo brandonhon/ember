@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/brandonhon/ember/internal/models"
@@ -20,9 +21,16 @@ import (
 // reCache memoizes compiled regexps keyed on the final pattern string
 // (including any "(?i)" prefix). Matches runs per-article-per-filter in the
 // poller hot path; without this the same user pattern is recompiled on every
-// article. Patterns are validated at write time and the working set is small
-// and stable, so no eviction is needed.
-var reCache sync.Map // pattern string -> *regexp.Regexp
+// article. Saved filters are capped per user, but Matches is also reached
+// from the preview endpoint with unsaved patterns and edited/deleted filters
+// leave their old pattern behind, so the cache is reset wholesale once it
+// exceeds maxRegexCacheEntries. Hot patterns are simply recompiled once.
+var (
+	reCache     sync.Map // pattern string -> *regexp.Regexp
+	reCacheSize atomic.Int64
+)
+
+const maxRegexCacheEntries = 4096
 
 func cachedRegexp(pattern string) (*regexp.Regexp, error) {
 	if v, ok := reCache.Load(pattern); ok {
@@ -32,7 +40,12 @@ func cachedRegexp(pattern string) (*regexp.Regexp, error) {
 	if err != nil {
 		return nil, err
 	}
-	reCache.Store(pattern, re)
+	if _, loaded := reCache.LoadOrStore(pattern, re); !loaded {
+		if reCacheSize.Add(1) > maxRegexCacheEntries {
+			reCache.Clear()
+			reCacheSize.Store(0)
+		}
+	}
 	return re, nil
 }
 
@@ -85,13 +98,20 @@ type Match struct {
 	CaseSensitive bool   `json:"case_sensitive,omitempty"`
 }
 
-// ParseMatch parses the stored JSON.
+// ParseMatch parses the stored JSON. It validates without touching the
+// regex cache, so it is safe on unsaved user input.
 func ParseMatch(s string) (Match, error) {
+	return parseMatch(s, regexp.Compile)
+}
+
+// parseMatch parses and validates, compiling any regex with compile. Apply
+// passes cachedRegexp: it re-validates every saved filter per article.
+func parseMatch(s string, compile func(string) (*regexp.Regexp, error)) (Match, error) {
 	var m Match
 	if err := json.Unmarshal([]byte(s), &m); err != nil {
 		return Match{}, fmt.Errorf("filters: parse match: %w", err)
 	}
-	if err := m.Validate(); err != nil {
+	if err := m.validate(compile); err != nil {
 		return Match{}, err
 	}
 	return m, nil
@@ -99,8 +119,14 @@ func ParseMatch(s string) (Match, error) {
 
 // Validate returns an error if the match is malformed. Enforces
 // field-op compatibility: numeric / bool / duration fields don't accept
-// the string ops, and vice versa.
+// the string ops, and vice versa. A regex is compiled but not cached:
+// Validate sees raw user input (preview, import), and caching it would let
+// each distinct probe pattern stay in memory.
 func (m Match) Validate() error {
+	return m.validate(regexp.Compile)
+}
+
+func (m Match) validate(compile func(string) (*regexp.Regexp, error)) error {
 	switch m.Field {
 	case FieldTitle, FieldContent, FieldAuthor, FieldURL, FieldTags:
 		// string fields — any string op
@@ -140,18 +166,14 @@ func (m Match) Validate() error {
 		return fmt.Errorf("filters: value required (only commas given)")
 	}
 	if m.Op == OpMatches {
-		// Bound the pattern length: each distinct pattern is compiled and
-		// cached forever (reCache), so unbounded patterns are a memory-DoS
-		// vector. RE2 rules out catastrophic backtracking; this caps per-entry
-		// size. 512 is far beyond any legitimate filter.
+		// Bound the pattern length: compiled patterns are held in reCache,
+		// so unbounded patterns are a memory-DoS vector. RE2 rules out
+		// catastrophic backtracking; this caps per-entry size. 512 is far
+		// beyond any legitimate filter.
 		if len(m.Value) > maxPatternLen {
 			return fmt.Errorf("filters: regex too long (max %d chars)", maxPatternLen)
 		}
-		// Go through the cache, not regexp.Compile: Apply calls ParseMatch ->
-		// Validate for every article x every filter, so a bare Compile here
-		// re-parses each pattern on every article and defeats reCache (which
-		// only ever covered the Matches side). Same check, same error.
-		if _, err := cachedRegexp(m.Value); err != nil {
+		if _, err := compile(m.Value); err != nil {
 			return fmt.Errorf("filters: invalid regex %q: %w", m.Value, err)
 		}
 	}
@@ -362,7 +384,7 @@ func Apply(rules []models.Filter, a models.Article, now time.Time) Outcome {
 		if !f.Enabled {
 			continue
 		}
-		m, err := ParseMatch(f.MatchJSON)
+		m, err := parseMatch(f.MatchJSON, cachedRegexp)
 		if err != nil {
 			continue
 		}

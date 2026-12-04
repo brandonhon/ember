@@ -83,11 +83,26 @@ func seedFeed(t *testing.T, st *store.Store) models.Feed {
 	return f
 }
 
+// seedSubscribedFeed is seedFeed plus a subscriber: FeedsDue skips
+// subscriber-less feeds, so anything driven by Tick/Run needs one.
+func seedSubscribedFeed(t *testing.T, st *store.Store) models.Feed {
+	t.Helper()
+	f := seedFeed(t, st)
+	u, err := st.CreateUser(context.Background(), models.User{Username: "seed-subscriber", PasswordHash: "h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Subscribe(context.Background(), models.Subscription{UserID: u.ID, FeedID: f.ID}); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
 func TestPoller_TickInsertsArticles(t *testing.T) {
 	body := readSampleRSS(t)
 	ff := &fakeFetcher{body: body, etag: `"v1"`, lastModified: "now"}
 	p := mkPoller(t, ff)
-	f := seedFeed(t, p.Store)
+	f := seedSubscribedFeed(t, p.Store)
 
 	p.Tick(context.Background())
 	if p.Metrics.NewArticlesTotal.Load() == 0 {
@@ -239,7 +254,7 @@ func TestPoller_BacklogGateZeroDisables(t *testing.T) {
 func TestPoller_FetchErrorBacksOff(t *testing.T) {
 	ff := &fakeFetcher{fail: true}
 	p := mkPoller(t, ff)
-	f := seedFeed(t, p.Store)
+	f := seedSubscribedFeed(t, p.Store)
 
 	p.Tick(context.Background())
 
@@ -282,6 +297,31 @@ func TestPoller_RefreshFeedNotFound(t *testing.T) {
 	p := mkPoller(t, ff)
 	if err := p.RefreshFeed(context.Background(), 9999); err == nil {
 		t.Error("expected error for missing feed")
+	}
+}
+
+// "Refresh feeds now" and per-feed refresh call RefreshFeed directly, bypassing
+// FeedsDue. A synthetic non-http(s) feed (TT-RSS import, email inbox) must not
+// be fetched, and must not be un-parked by a recorded failure.
+func TestPoller_RefreshFeedSkipsNonHTTPFeed(t *testing.T) {
+	ff := &fakeFetcher{fail: true}
+	p := mkPoller(t, ff)
+	ctx := context.Background()
+	parked := time.Now().Add(100 * 365 * 24 * time.Hour).Unix()
+	f, err := p.Store.UpsertFeed(ctx, models.Feed{URL: "ttrss-import://1", Title: "Imported", NextFetch: parked})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RefreshFeed(ctx, f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := ff.calls.Load(); n != 0 {
+		t.Errorf("fetcher called %d times for a non-http feed", n)
+	}
+	got, _ := p.Store.GetFeed(ctx, f.ID)
+	if got.ErrorCount != 0 || got.LastError != "" || got.NextFetch != parked {
+		t.Errorf("non-http feed bookkeeping changed: errors=%d last_error=%q next_fetch=%d (want %d)",
+			got.ErrorCount, got.LastError, got.NextFetch, parked)
 	}
 }
 
@@ -567,7 +607,7 @@ func TestPoller_SummaryWorkerPersistsSummary(t *testing.T) {
 	ff := &fakeFetcher{body: body}
 	p := mkPoller(t, ff)
 	p.Config.SummaryWorker = true
-	_ = seedFeed(t, p.Store)
+	_ = seedSubscribedFeed(t, p.Store)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

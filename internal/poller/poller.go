@@ -342,6 +342,12 @@ func (p *Poller) RefreshFeed(ctx context.Context, feedID int64) error {
 }
 
 func (p *Poller) fetchAndStore(ctx context.Context, f models.Feed) {
+	// Synthetic feeds (email-inbox://, ttrss-import://) have nothing to fetch.
+	// FeedsDue already skips them, but RefreshFeed does not go through it, and
+	// recording a failure here would also un-park a parked import feed.
+	if u := strings.ToLower(f.URL); !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return
+	}
 	p.Metrics.FetchesTotal.Add(1)
 	res, err := p.Fetcher.Fetch(ctx, f.URL, f.ETag, f.LastModified)
 	now := p.Config.Now()

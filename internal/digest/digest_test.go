@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSanitizeAddress(t *testing.T) {
@@ -191,5 +192,111 @@ func TestSend_PlainRejectsNonLoopbackHost(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "loopback") {
 		t.Errorf("expected loopback guard error, got %v", err)
+	}
+}
+
+// silentSMTP accepts connections and never says anything — a stalled relay.
+func silentSMTP(t *testing.T) (host string, port int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done); _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { <-done; _ = c.Close() }()
+		}
+	}()
+	return "127.0.0.1", ln.Addr().(*net.TCPAddr).Port
+}
+
+// A relay that accepts the TCP connection but never greets must not hang
+// the digest goroutine or the admin "test SMTP" request: the session has
+// a deadline on both the plain and the STARTTLS path.
+func TestSend_StalledRelayTimesOut(t *testing.T) {
+	orig := smtpSessionTimeout
+	smtpSessionTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { smtpSessionTimeout = orig })
+
+	host, port := silentSMTP(t)
+	for _, startTLS := range []bool{false, true} {
+		s := &Sender{SMTP: SMTPConfig{Host: host, Port: port, From: "ember@example.com", StartTLS: startTLS}}
+		errc := make(chan error, 1)
+		go func() { errc <- s.send("from@example.com", "user@example.com", []byte("test")) }()
+		select {
+		case err := <-errc:
+			var ne net.Error
+			if !errors.As(err, &ne) || !ne.Timeout() {
+				t.Errorf("StartTLS=%v: err = %v, want a timeout", startTLS, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("StartTLS=%v: send still blocked on a silent relay after 3s", startTLS)
+		}
+	}
+}
+
+// Plain delivery to a loopback relay still completes a full session.
+func TestSend_PlainLoopbackDelivers(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	got := make(chan []string, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		var cmds []string
+		br := bufio.NewReader(c)
+		_, _ = c.Write([]byte("220 fake ESMTP\r\n"))
+		inData := false
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil {
+				got <- cmds
+				return
+			}
+			line = strings.TrimRight(line, "\r\n")
+			if inData {
+				if line == "." {
+					inData = false
+					_, _ = c.Write([]byte("250 queued\r\n"))
+				}
+				continue
+			}
+			cmds = append(cmds, line)
+			switch {
+			case strings.HasPrefix(line, "EHLO"):
+				_, _ = c.Write([]byte("250-fake\r\n250 SIZE 10240000\r\n"))
+			case line == "DATA":
+				inData = true
+				_, _ = c.Write([]byte("354 go\r\n"))
+			case line == "QUIT":
+				_, _ = c.Write([]byte("221 bye\r\n"))
+				got <- cmds
+				return
+			default:
+				_, _ = c.Write([]byte("250 ok\r\n"))
+			}
+		}
+	}()
+	s := &Sender{SMTP: SMTPConfig{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, From: "ember@example.com"}}
+	if err := s.send("from@example.com", "user@example.com", []byte("Subject: x\r\n\r\nhi\r\n")); err != nil {
+		t.Fatalf("plain send: %v", err)
+	}
+	cmds := strings.Join(<-got, "\n")
+	for _, want := range []string{"MAIL FROM:<from@example.com>", "RCPT TO:<user@example.com>", "DATA", "QUIT"} {
+		if !strings.Contains(cmds, want) {
+			t.Errorf("session missing %q; got:\n%s", want, cmds)
+		}
 	}
 }

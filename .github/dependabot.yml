@@ -1,11 +1,15 @@
 version: 2
 updates:
-  # Go modules — weekly check, security patches always.
+  # Monthly version-update cycle for every ecosystem below. Security updates
+  # are separate: Dependabot opens those as soon as an advisory lands, whatever
+  # the schedule, so a critical CVE is patched out of cycle.
+
+  # Go modules — monthly check, security patches always.
   - package-ecosystem: gomod
     directory: "/"
     target-branch: develop
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 5
     groups:
       go-deps:
@@ -34,7 +38,7 @@ updates:
     directory: /web
     target-branch: develop
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 5
     ignore:
       - dependency-name: typescript
@@ -60,23 +64,30 @@ updates:
         versions: ["0.21.x"]
 
   # GitHub Actions versions.
+  #
+  # Grouped so the three github/codeql-action steps (init, autobuild, analyze)
+  # always move together: CodeQL fails when they run different versions, which
+  # is what redded the separate PRs #286, #287 and #289.
   - package-ecosystem: github-actions
     directory: "/"
     target-branch: develop
     schedule:
       interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
 
   # Bundled compose stack. This exists for the Caddy proxy, which is pinned by
   # digest in deploy/docker-compose.yml so the running version is a property of
   # this repo rather than of when a host last pulled. That pin is only as good
   # as the thing that moves it: without this entry a Caddy release — including
   # a security release — would sit unnoticed until someone bumped the digest by
-  # hand. Weekly rather than monthly for that reason; a proxy CVE shouldn't wait
-  # up to four weeks.
+  # hand.
   #
   # Caveat worth knowing: Dependabot does version updates but NOT security
-  # updates for docker-compose, so a Caddy advisory raises no alert here. The
-  # weekly PR is the whole signal — don't let it sit.
+  # updates for docker-compose, so a Caddy advisory raises no alert here and
+  # the monthly PR is the only automatic signal. A critical Caddy CVE has to be
+  # caught by hand and bumped out of cycle.
   #
   # Caddy is the only pinned image in deploy/. The ollama/ollama:latest services
   # track the tag, which gives Dependabot no version to compare, so they should
@@ -85,7 +96,7 @@ updates:
     directory: /deploy
     target-branch: develop
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 3
 
   # Base images in Dockerfile and Dockerfile.release, also digest-pinned: node
@@ -100,7 +111,8 @@ updates:
   #
   # `docker` here is the right ecosystem (it reads Dockerfiles); the compose
   # entry above needs `docker-compose`. Same caveat as above — version updates
-  # only, no security updates.
+  # only, no security updates, so a critical CVE in a base image is bumped by
+  # hand out of cycle.
   #
   # Before merging one of these, confirm the proposed digest is the multi-arch
   # index rather than one platform's manifest; a per-platform digest only fails
@@ -109,7 +121,7 @@ updates:
     directory: "/"
     target-branch: develop
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 3
     ignore:
       # The golang image's Go version must match go.mod: the release tarballs

@@ -137,6 +137,13 @@ func runRetentionPrune(ctx context.Context, st *store.Store, lg *slog.Logger, no
 	if n > 0 {
 		lg.Info("retention prune complete", "articles_deleted", n, "retention_hours", store.RetentionHours)
 	}
+	// Feeds outlive their last subscriber while one of their articles is still
+	// shared/starred/pinned/tagged; collect the ones that no longer are.
+	if feeds, err := st.SweepOrphanFeeds(ctx); err != nil {
+		lg.Warn("orphan feed sweep failed", "err", err)
+	} else if feeds > 0 {
+		lg.Info("orphan feed sweep complete", "feeds_deleted", feeds)
+	}
 	_ = st.PutAppSetting(ctx, "retention_prune_last", strconv.FormatInt(now.Unix(), 10))
 }
 

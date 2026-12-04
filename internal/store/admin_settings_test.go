@@ -127,6 +127,33 @@ func TestResolveBacklogHours_DefaultsAndOverride(t *testing.T) {
 	}
 }
 
+// The poller computes time.Duration(hours)*time.Hour, which overflows into a
+// negative duration (a future cutoff that drops every entry) for huge values.
+// Anything past RetentionHours is clamped there: the poller skips older
+// entries regardless, so it is the largest meaningful window.
+func TestResolveBacklogHours_ClampsToRetention(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	if err := s.PutBacklogHours(ctx, 1<<50); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ResolveBacklogHours(ctx, 48); got != RetentionHours {
+		t.Errorf("huge stored value: got %d want %d", got, RetentionHours)
+	}
+	// A row written before the clamp existed, or by hand.
+	if err := s.PutAppSetting(ctx, keyInitialBacklogHours, "9223372036854775807"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ResolveBacklogHours(ctx, 48); got != RetentionHours {
+		t.Errorf("huge legacy row: got %d want %d", got, RetentionHours)
+	}
+	// The env-derived fallback goes through the same clamp.
+	s2 := NewTest(t)
+	if got := s2.ResolveBacklogHours(ctx, 1<<50); got != RetentionHours {
+		t.Errorf("huge fallback: got %d want %d", got, RetentionHours)
+	}
+}
+
 func TestResolveUpdateCheckEnabled(t *testing.T) {
 	s := NewTest(t)
 	ctx := context.Background()
@@ -182,5 +209,121 @@ func TestSummaryTimeoutSeconds_ResolveAndClamp(t *testing.T) {
 	}
 	if got := s.ResolveSummaryTimeoutSeconds(ctx, 45); got != SummaryTimeoutSecondsCeil {
 		t.Fatalf("clamped: got %d, want %d", got, SummaryTimeoutSecondsCeil)
+	}
+}
+
+func TestResolvePasskeyRequireUV(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+
+	// Unset → fallback (either direction).
+	if got := s.ResolvePasskeyRequireUV(ctx, true); !got {
+		t.Error("unset with fallback=true should be true")
+	}
+	if got := s.ResolvePasskeyRequireUV(ctx, false); got {
+		t.Error("unset with fallback=false should be false")
+	}
+
+	// Put round-trips and wins over the opposite fallback.
+	if err := s.PutPasskeyRequireUV(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := s.GetAppSetting(ctx, keyPasskeyRequireUV); v != "1" {
+		t.Errorf("Put(true) stored %q, want \"1\"", v)
+	}
+	if got := s.ResolvePasskeyRequireUV(ctx, false); !got {
+		t.Error("explicit on should win over fallback=false")
+	}
+	if err := s.PutPasskeyRequireUV(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := s.GetAppSetting(ctx, keyPasskeyRequireUV); v != "0" {
+		t.Errorf("Put(false) stored %q, want \"0\"", v)
+	}
+	if got := s.ResolvePasskeyRequireUV(ctx, true); got {
+		t.Error("explicit off should win over fallback=true")
+	}
+
+	// Every accepted spelling, case-insensitive; anything else → fallback.
+	cases := []struct {
+		row      string
+		fallback bool
+		want     bool
+	}{
+		{"true", false, true}, {"YES", false, true}, {"On", false, true}, {"1", false, true},
+		{"false", true, false}, {"No", true, false}, {"OFF", true, false}, {"0", true, false},
+		{"maybe", true, true}, {"maybe", false, false}, {"2", true, true},
+	}
+	for _, c := range cases {
+		if err := s.PutAppSetting(ctx, keyPasskeyRequireUV, c.row); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.ResolvePasskeyRequireUV(ctx, c.fallback); got != c.want {
+			t.Errorf("row %q fallback %v: got %v, want %v", c.row, c.fallback, got, c.want)
+		}
+	}
+}
+
+func TestResolveSummaryGraceSeconds(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+
+	// No row: the fallback wins, itself clamped to [floor, ceil].
+	if got := s.ResolveSummaryGraceSeconds(ctx, 45); got != 45 {
+		t.Errorf("fallback: got %d, want 45", got)
+	}
+	if got := s.ResolveSummaryGraceSeconds(ctx, -5); got != SummaryGraceSecondsFloor {
+		t.Errorf("fallback below floor: got %d, want %d", got, SummaryGraceSecondsFloor)
+	}
+	if got := s.ResolveSummaryGraceSeconds(ctx, 99999); got != SummaryGraceSecondsCeil {
+		t.Errorf("fallback above ceil: got %d, want %d", got, SummaryGraceSecondsCeil)
+	}
+
+	// A stored 0 is a real value (disables the wait), unlike the >0 settings.
+	if err := s.PutSummaryGraceSeconds(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ResolveSummaryGraceSeconds(ctx, 120); got != 0 {
+		t.Errorf("stored 0: got %d, want 0", got)
+	}
+	if err := s.PutSummaryGraceSeconds(ctx, 300); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ResolveSummaryGraceSeconds(ctx, 120); got != 300 {
+		t.Errorf("stored 300: got %d, want 300", got)
+	}
+
+	// Put clamps rather than rejects.
+	if err := s.PutSummaryGraceSeconds(ctx, 99999); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := s.GetAppSetting(ctx, keySummaryGraceSeconds); v != "3600" {
+		t.Errorf("Put(99999) stored %q, want \"3600\"", v)
+	}
+	if err := s.PutSummaryGraceSeconds(ctx, -5); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := s.GetAppSetting(ctx, keySummaryGraceSeconds); v != "0" {
+		t.Errorf("Put(-5) stored %q, want \"0\"", v)
+	}
+
+	// Raw rows: out-of-range stored values clamp; negative or unparseable
+	// rows fall back (clamped fallback).
+	for _, c := range []struct {
+		row      string
+		fallback int
+		want     int
+	}{
+		{"99999", 120, SummaryGraceSecondsCeil},
+		{"-1", 120, 120},
+		{"-1", 99999, SummaryGraceSecondsCeil},
+		{"abc", 77, 77},
+	} {
+		if err := s.PutAppSetting(ctx, keySummaryGraceSeconds, c.row); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.ResolveSummaryGraceSeconds(ctx, c.fallback); got != c.want {
+			t.Errorf("row %q fallback %d: got %d, want %d", c.row, c.fallback, got, c.want)
+		}
 	}
 }
