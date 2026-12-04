@@ -72,7 +72,9 @@ func (s *Store) GetFeed(ctx context.Context, id int64) (models.Feed, error) {
 // FeedsDue returns all feeds whose next_fetch is at or before the cutoff (or
 // is NULL — i.e. never fetched). Used by the poller. Feeds without a subscriber
 // are skipped: they exist only to preserve referenced articles (see
-// orphanFeedWhere), or are strays nobody reads.
+// orphanFeedWhere), or are strays nobody reads. So are feeds with nothing to
+// fetch: email inboxes (kind='email') and synthetic non-http(s) feeds such as
+// the TT-RSS import feed.
 func (s *Store) FeedsDue(ctx context.Context, cutoff int64, limit int) ([]models.Feed, error) {
 	if limit <= 0 {
 		limit = 100
@@ -85,6 +87,8 @@ func (s *Store) FeedsDue(ctx context.Context, cutoff int64, limit int) ([]models
 		FROM feeds
 		WHERE (next_fetch IS NULL OR next_fetch <= ?)
 		  AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.feed_id = feeds.id)
+		  AND kind = 'rss'
+		  AND (url LIKE 'http://%' OR url LIKE 'https://%')
 		ORDER BY IFNULL(next_fetch,0)
 		LIMIT ?`, cutoff, limit)
 	if err != nil {

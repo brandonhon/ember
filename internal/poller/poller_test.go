@@ -300,6 +300,31 @@ func TestPoller_RefreshFeedNotFound(t *testing.T) {
 	}
 }
 
+// "Refresh feeds now" and per-feed refresh call RefreshFeed directly, bypassing
+// FeedsDue. A synthetic non-http(s) feed (TT-RSS import, email inbox) must not
+// be fetched, and must not be un-parked by a recorded failure.
+func TestPoller_RefreshFeedSkipsNonHTTPFeed(t *testing.T) {
+	ff := &fakeFetcher{fail: true}
+	p := mkPoller(t, ff)
+	ctx := context.Background()
+	parked := time.Now().Add(100 * 365 * 24 * time.Hour).Unix()
+	f, err := p.Store.UpsertFeed(ctx, models.Feed{URL: "ttrss-import://1", Title: "Imported", NextFetch: parked})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RefreshFeed(ctx, f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := ff.calls.Load(); n != 0 {
+		t.Errorf("fetcher called %d times for a non-http feed", n)
+	}
+	got, _ := p.Store.GetFeed(ctx, f.ID)
+	if got.ErrorCount != 0 || got.LastError != "" || got.NextFetch != parked {
+		t.Errorf("non-http feed bookkeeping changed: errors=%d last_error=%q next_fetch=%d (want %d)",
+			got.ErrorCount, got.LastError, got.NextFetch, parked)
+	}
+}
+
 func TestPoller_RunGracefulShutdown(t *testing.T) {
 	body := readSampleRSS(t)
 	ff := &fakeFetcher{body: body, etag: `"v1"`}

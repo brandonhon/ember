@@ -470,3 +470,29 @@ func TestRepointAndDeleteUser_KeepReferencedFeed(t *testing.T) {
 		t.Errorf("DeleteUser's orphan sweep deleted another user's starred article: %v", err)
 	}
 }
+
+// Only fetchable feeds are due: an email inbox (kind='email') and a synthetic
+// non-http(s) feed such as the TT-RSS import feed have nothing to poll, even
+// when subscribed and with next_fetch NULL or in the past.
+func TestFeedsDue_SkipsNonFetchableFeeds(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	u, _ := s.CreateUser(ctx, models.User{Username: "u", PasswordHash: "h"})
+	inbox, err := s.EnsureInbox(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imp, _ := s.UpsertFeed(ctx, models.Feed{URL: "ttrss-import://1", Title: "Imported", NextFetch: 1})
+	_, _ = s.Subscribe(ctx, models.Subscription{UserID: u.ID, FeedID: imp.ID})
+	rss, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://x.test/feed", Title: "X"})
+	_, _ = s.Subscribe(ctx, models.Subscription{UserID: u.ID, FeedID: rss.ID})
+
+	due, err := s.FeedsDue(ctx, time.Now().Unix()+1e6, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 1 || due[0].ID != rss.ID {
+		t.Errorf("due = %+v, want only the https feed (inbox feed %d, import feed %d excluded)",
+			due, inbox.FeedID, imp.ID)
+	}
+}
