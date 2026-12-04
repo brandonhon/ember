@@ -310,3 +310,31 @@ func TestFeverItemIDsAndItems_EmptyIsNonNil(t *testing.T) {
 		t.Fatalf("FeverItems empty: got %#v err %v, want non-nil empty", items, err)
 	}
 }
+
+func TestUserStatsSnapshot_TopFeedsByReadCount(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	u, f1 := seedUserAndFeed(t, s, "alice")
+
+	st, err := s.UserStatsSnapshot(ctx, u)
+	if err != nil || st.TopFeeds != nil {
+		t.Fatalf("empty: got %#v err %v, want nil TopFeeds", st.TopFeeds, err)
+	}
+	f2, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://two.test/feed", Title: "Two"})
+	sub2, _ := s.Subscribe(ctx, models.Subscription{UserID: u, FeedID: f2.ID})
+	over := "Renamed"
+	if err := s.UpdateSubscription(ctx, u, sub2.ID, UpdateSubscriptionPatch{TitleOverride: &over}); err != nil {
+		t.Fatal(err)
+	}
+	a1, _, _ := s.UpsertArticle(ctx, mkArticle(f1, "g1", "T1", "h1", 1000))
+	a2, _, _ := s.UpsertArticle(ctx, mkArticle(f2.ID, "g2", "T2", "h2", 1001))
+	a3, _, _ := s.UpsertArticle(ctx, mkArticle(f2.ID, "g3", "T3", "h3", 1002))
+	if err := s.SetRead(ctx, u, []int64{a1.ID, a2.ID, a3.ID}, true); err != nil {
+		t.Fatal(err)
+	}
+	st, err = s.UserStatsSnapshot(ctx, u)
+	want := []TopFeed{{FeedID: f2.ID, Title: "Renamed", ReadCount: 2}, {FeedID: f1, Title: "alice", ReadCount: 1}}
+	if err != nil || !reflect.DeepEqual(st.TopFeeds, want) {
+		t.Fatalf("got %#v err %v, want %#v", st.TopFeeds, err, want)
+	}
+}
