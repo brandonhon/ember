@@ -1292,6 +1292,12 @@
   }
 </script>
 
+<!-- Label + optional hint for the left side of a .pref-row. Hints with inline
+     markup (<strong>, <code>, links) are written out by hand instead. -->
+{#snippet prefText(label: string, hint?: string)}
+  <div><div class="pref-label">{label}</div>{#if hint}<div class="pref-hint">{hint}</div>{/if}</div>
+{/snippet}
+
 <div
   class="backdrop"
   role="dialog"
@@ -1346,11 +1352,11 @@
           <div class="card">
             <div class="card-head"><h4>Account details</h4></div>
             <label class="pref-row">
-              <div><div class="pref-label">Email address</div><div class="pref-hint">Used for the daily digest and account contact. Leave blank to clear.</div></div>
+              {@render prefText("Email address", "Used for the daily digest and account contact. Leave blank to clear.")}
               <input class="row-input" type="email" bind:value={profileEmail} placeholder="you@example.com" data-testid="profile-email" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">Current password</div><div class="pref-hint">Required to change your email.</div></div>
+              {@render prefText("Current password", "Required to change your email.")}
               <input class="row-input" type="password" bind:value={profileEmailPassword} autocomplete="current-password" placeholder="••••••••" data-testid="profile-email-password" />
             </label>
             {#if profileEmailAct.err}<p class="error" data-testid="profile-email-err">{profileEmailAct.err}</p>{/if}
@@ -1366,15 +1372,15 @@
             {#if pwAct.err}<p class="error" data-testid="pw-error">{pwAct.err}</p>{/if}
             {#if pwAct.msg}<p class="ok" data-testid="pw-msg">{pwAct.msg}</p>{/if}
             <label class="pref-row">
-              <div><div class="pref-label">Current password</div></div>
+              {@render prefText("Current password")}
               <input class="row-input" type="password" bind:value={oldPassword} autocomplete="current-password" data-testid="pw-old" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">New password</div><div class="pref-hint">At least 8 characters.</div></div>
+              {@render prefText("New password", "At least 8 characters.")}
               <input class="row-input" type="password" bind:value={newPassword} autocomplete="new-password" data-testid="pw-new" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">Confirm new password</div></div>
+              {@render prefText("Confirm new password")}
               <input class="row-input" type="password" bind:value={confirmPassword} autocomplete="new-password" />
             </label>
             <div class="actions">
@@ -1397,11 +1403,11 @@
             <div class="card">
               <div class="card-head"><h4>Add a passkey</h4></div>
               <label class="pref-row">
-                <div><div class="pref-label">Device name</div><div class="pref-hint">Something you'll recognize at sign-in.</div></div>
+                {@render prefText("Device name", "Something you'll recognize at sign-in.")}
                 <input class="row-input" type="text" bind:value={newPasskeyName} placeholder="e.g. MacBook Touch ID" maxlength="60" />
               </label>
               <label class="pref-row">
-                <div><div class="pref-label">Current password</div><div class="pref-hint">Required to add a sign-in method.</div></div>
+                {@render prefText("Current password", "Required to add a sign-in method.")}
                 <input class="row-input" type="password" bind:value={newPasskeyPassword} autocomplete="current-password" data-testid="passkey-register-password" />
               </label>
               <div class="actions">
@@ -1449,10 +1455,7 @@
               <div class="card">
                 <div class="card-head"><h4>Security</h4></div>
                 <label class="pref-row">
-                  <div>
-                    <div class="pref-label">Require device verification</div>
-                    <div class="pref-hint">Passkey sign-in must be confirmed with a PIN, fingerprint, or face scan, making it two factors rather than possession alone. Only turn this on once every registered passkey can verify — a security key with no PIN set will stop working and need re-registering. Phones and laptops always verify.</div>
-                  </div>
+                  {@render prefText("Require device verification", "Passkey sign-in must be confirmed with a PIN, fingerprint, or face scan, making it two factors rather than possession alone. Only turn this on once every registered passkey can verify — a security key with no PIN set will stop working and need re-registering. Phones and laptops always verify.")}
                   <span class="switch">
                     <input type="checkbox" checked={passkeyRequireUV} disabled={passkeyUVBusy}
                       on:change={(e) => savePasskeyUV(e.currentTarget.checked)}
@@ -1483,10 +1486,7 @@
             <div class="card">
               <div class="card-head"><h4>Your address</h4></div>
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Newsletter address</div>
-                  <div class="pref-hint">Mail sent here lands in your “Newsletters” feed within seconds.</div>
-                </div>
+                {@render prefText("Newsletter address", "Mail sent here lands in your “Newsletters” feed within seconds.")}
                 <code class="mono-addr" data-testid="inbox-address">{inbox.address}</code>
               </div>
               {#if inboxAct.err}<p class="error" data-testid="inbox-err">{inboxAct.err}</p>{/if}
@@ -1538,10 +1538,7 @@
                 {/if}
               </div>
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Test it</div>
-                  <div class="pref-hint">Send a sample notification to every enabled device.</div>
-                </div>
+                {@render prefText("Test it", "Send a sample notification to every enabled device.")}
                 <button class="ghost" on:click={onSendTestPush} disabled={pushSubs.length === 0} data-testid="push-test">
                   Send test
                 </button>
@@ -1576,10 +1573,7 @@
           <div class="card">
           <div class="card-head"><h4>Appearance</h4></div>
           <div class="pref-row">
-            <div>
-              <div class="pref-label">Theme</div>
-              <div class="pref-hint">Auto matches your OS light/dark setting. Stored locally per-user.</div>
-            </div>
+            {@render prefText("Theme", "Auto matches your OS light/dark setting. Stored locally per-user.")}
             <div class="theme-grid">
               {#each THEMES as t (t.value)}
                 <button
@@ -1602,10 +1596,7 @@
           </div>
           {#if $theme === "custom"}
             <div class="pref-row custom-editor">
-              <div>
-                <div class="pref-label">Custom palette</div>
-                <div class="pref-hint">Pick four colors — the rest of the palette is derived automatically.</div>
-              </div>
+              {@render prefText("Custom palette", "Pick four colors — the rest of the palette is derived automatically.")}
               <div class="color-pickers">
                 <label>
                   <span>Background</span>
@@ -1631,10 +1622,7 @@
           <div class="card">
           <div class="card-head"><h4>Reading</h4></div>
           <div class="pref-row">
-            <div>
-              <div class="pref-label">Article density</div>
-              <div class="pref-hint">Cards have excerpts and actions. Compact shows just titles.</div>
-            </div>
+            {@render prefText("Article density", "Cards have excerpts and actions. Compact shows just titles.")}
             <div class="seg">
               <button class:on={$density === "card"} on:click={() => density.set("card")}>Cards</button>
               <button class:on={$density === "compact"} on:click={() => density.set("compact")}>Compact</button>
@@ -1659,14 +1647,11 @@
           </p>
           <div class="card">
             <label class="pref-row">
-              <div><div class="pref-label">Fever URL</div></div>
+              {@render prefText("Fever URL")}
               <input class="row-input" type="text" value={feverURL} readonly />
             </label>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">API key</div>
-                <div class="pref-hint">Rotate it if it leaks. Changing your password also rotates it.</div>
-              </div>
+              {@render prefText("API key", "Rotate it if it leaks. Changing your password also rotates it.")}
               <input class="row-input" type="text" value={$feverAPIKey} readonly data-testid="fever-key" />
             </label>
             <div class="actions">
@@ -1678,7 +1663,7 @@
             {#if feverRotateAct.err}<p class="error" data-testid="fever-rotate-error">{feverRotateAct.err}</p>{/if}
             {#if feverRotateAct.msg}<p class="ok" data-testid="fever-rotate-msg">{feverRotateAct.msg}</p>{/if}
             <label class="pref-row">
-              <div><div class="pref-label">Current password</div><div class="pref-hint">The old key stops working immediately.</div></div>
+              {@render prefText("Current password", "The old key stops working immediately.")}
               <input class="row-input" type="password" bind:value={feverRotatePassword} autocomplete="current-password" data-testid="fever-rotate-password" />
             </label>
             <div class="actions">
@@ -1695,10 +1680,7 @@
           </p>
           <div class="card">
             <div class="pref-row">
-              <div>
-                <div class="pref-label">Rule engine</div>
-                <div class="pref-hint">Open the editor to add, reorder, disable, or delete filters.</div>
-              </div>
+              {@render prefText("Rule engine", "Open the editor to add, reorder, disable, or delete filters.")}
               <button class="pack-btn" on:click={() => (showFilters = true)} data-testid="open-filters">Open filter editor</button>
             </div>
           </div>
@@ -1762,10 +1744,7 @@
           {:else}
             <div class="card">
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Daily digest</div>
-                  <div class="pref-hint">Sends one email per day; skipped silently when nothing new matches.</div>
-                </div>
+                {@render prefText("Daily digest", "Sends one email per day; skipped silently when nothing new matches.")}
                 <div class="seg">
                   <button class:on={digest.enabled} on:click={() => (digest!.enabled = true)} data-testid="digest-on">On</button>
                   <button class:on={!digest.enabled} on:click={() => (digest!.enabled = false)} data-testid="digest-off">Off</button>
@@ -1773,10 +1752,7 @@
               </div>
 
               <label class="pref-row">
-                <div>
-                  <div class="pref-label">View</div>
-                  <div class="pref-hint">Which articles to include.</div>
-                </div>
+                {@render prefText("View", "Which articles to include.")}
                 <select class="row-input" bind:value={digest.view_value} on:change={() => (digest!.view_kind = "smart")} data-testid="digest-view">
                   <option value="fresh">Fresh (last 24h)</option>
                   <option value="today">Today</option>
@@ -1787,10 +1763,7 @@
               </label>
 
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Send time (UTC)</div>
-                  <div class="pref-hint">24-hour clock.</div>
-                </div>
+                {@render prefText("Send time (UTC)", "24-hour clock.")}
                 <div class="row-ctl">
                   <input class="row-input num" type="number" min="0" max="23" bind:value={digest.hour_utc} data-testid="digest-hour" aria-label="Hour (UTC)" />
                   <span aria-hidden="true">:</span>
@@ -1799,10 +1772,7 @@
               </div>
 
               <label class="pref-row">
-                <div>
-                  <div class="pref-label">Email override</div>
-                  <div class="pref-hint">Defaults to your account email.</div>
-                </div>
+                {@render prefText("Email override", "Defaults to your account email.")}
                 <input class="row-input" type="email" bind:value={digest.email_override} placeholder="optional" data-testid="digest-email" />
               </label>
 
@@ -2103,7 +2073,7 @@
             <div class="card">
               <div class="card-head"><h4>Installed models</h4></div>
               <div class="pref-row">
-                <div><div class="pref-label">Active model</div></div>
+                {@render prefText("Active model")}
                 <code class="mono-addr" data-testid="llm-current">{llm.current_model || "(none)"}</code>
               </div>
               {#if llm.installed_err}
@@ -2209,24 +2179,15 @@
           </div>
           <div class="card">
             <label class="pref-row">
-              <div>
-                <div class="pref-label">App name</div>
-                <div class="pref-hint">Shown in the sidebar and login screen.</div>
-              </div>
+              {@render prefText("App name", "Shown in the sidebar and login screen.")}
               <input class="row-input" type="text" bind:value={brandingDraft.name} placeholder="Ember" data-testid="branding-name" />
             </label>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Tab title</div>
-                <div class="pref-hint">Browser tab + PWA name.</div>
-              </div>
+              {@render prefText("Tab title", "Browser tab + PWA name.")}
               <input class="row-input" type="text" bind:value={brandingDraft.page_title} placeholder="Ember" data-testid="branding-title" />
             </label>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Favicon URL</div>
-                <div class="pref-hint">Public URL (e.g. /icon.svg) or a data: URI. Hard-refresh after changing.</div>
-              </div>
+              {@render prefText("Favicon URL", "Public URL (e.g. /icon.svg) or a data: URI. Hard-refresh after changing.")}
               <input class="row-input" type="text" bind:value={brandingDraft.favicon_url} placeholder="/icon.svg" data-testid="branding-favicon" />
             </label>
             <div class="actions">
@@ -2269,10 +2230,7 @@
                 <input class="row-input" type="text" bind:value={dbState.backup_dir} placeholder="/data/backups" data-testid="db-backup-dir" />
               </label>
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Schedule</div>
-                  <div class="pref-hint">Automatic backups, run by a background job.</div>
-                </div>
+                {@render prefText("Schedule", "Automatic backups, run by a background job.")}
                 <div class="seg">
                   <button class:on={dbState.backup_schedule === "off"} on:click={() => (dbState!.backup_schedule = "off")}>Off</button>
                   <button class:on={dbState.backup_schedule === "daily"} on:click={() => (dbState!.backup_schedule = "daily")}>Daily</button>
@@ -2280,10 +2238,7 @@
                 </div>
               </div>
               <label class="pref-row">
-                <div>
-                  <div class="pref-label">Keep</div>
-                  <div class="pref-hint">How many backups to retain.</div>
-                </div>
+                {@render prefText("Keep", "How many backups to retain.")}
                 <input class="row-input num" type="number" min="1" max="365" bind:value={dbState.backup_keep_count} data-testid="db-keep" />
               </label>
               <div class="pref-row">
@@ -2316,10 +2271,7 @@
             <div class="card">
               <div class="card-head"><h4>Cleanup</h4></div>
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Schedule</div>
-                  <div class="pref-hint">Prune old read articles on a cadence.</div>
-                </div>
+                {@render prefText("Schedule", "Prune old read articles on a cadence.")}
                 <div class="seg">
                   <button class:on={dbState.cleanup_schedule === "off"} on:click={() => (dbState!.cleanup_schedule = "off")}>Off</button>
                   <button class:on={dbState.cleanup_schedule === "weekly"} on:click={() => (dbState!.cleanup_schedule = "weekly")}>Weekly</button>
@@ -2327,17 +2279,11 @@
                 </div>
               </div>
               <label class="pref-row">
-                <div>
-                  <div class="pref-label">Scheduled window</div>
-                  <div class="pref-hint">Delete read articles older than this when scheduled cleanup runs.</div>
-                </div>
+                {@render prefText("Scheduled window", "Delete read articles older than this when scheduled cleanup runs.")}
                 <input class="row-input num" type="number" min="7" max="3650" bind:value={dbState.cleanup_older_days} data-testid="db-cleanup-days-sched" aria-label="Scheduled cleanup window (days)" />
               </label>
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Run cleanup now</div>
-                  <div class="pref-hint">Delete read articles older than the scheduled window above that aren't starred, saved, in a board, tagged or shared. Compacts afterwards.</div>
-                </div>
+                {@render prefText("Run cleanup now", "Delete read articles older than the scheduled window above that aren't starred, saved, in a board, tagged or shared. Compacts afterwards.")}
                 <button class="pack-btn" on:click={askCleanup} disabled={dbBusy === "cleanup"} data-testid="db-cleanup">
                   {dbBusy === "cleanup" ? "Cleaning…" : "Clean up now"}
                 </button>
@@ -2354,10 +2300,7 @@
                 <input class="row-input" type="text" bind:value={dbState.opml_export_dir} placeholder="/data/exports" data-testid="opml-export-dir" />
               </label>
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Schedule</div>
-                  <div class="pref-hint">Writes the admin user's subscription list on the chosen cadence.</div>
-                </div>
+                {@render prefText("Schedule", "Writes the admin user's subscription list on the chosen cadence.")}
                 <div class="seg">
                   <button class:on={(dbState.opml_schedule || "off") === "off"} on:click={() => (dbState!.opml_schedule = "off")}>Off</button>
                   <button class:on={dbState.opml_schedule === "weekly"} on:click={() => (dbState!.opml_schedule = "weekly")}>Weekly</button>
@@ -2365,10 +2308,7 @@
                 </div>
               </div>
               <label class="pref-row">
-                <div>
-                  <div class="pref-label">Keep</div>
-                  <div class="pref-hint">How many exports to retain.</div>
-                </div>
+                {@render prefText("Keep", "How many exports to retain.")}
                 <input class="row-input num" type="number" min="1" max="365" bind:value={dbState.opml_keep} data-testid="opml-keep" />
               </label>
               <div class="actions">
@@ -2461,22 +2401,19 @@
           <div class="card">
             <div class="card-head"><h4>Add user</h4></div>
             <label class="pref-row">
-              <div><div class="pref-label">Username</div></div>
+              {@render prefText("Username")}
               <input class="row-input" type="text" bind:value={newUsername} autocomplete="username" data-testid="new-user-username" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">Email</div><div class="pref-hint">Optional.</div></div>
+              {@render prefText("Email", "Optional.")}
               <input class="row-input" type="email" bind:value={newUserEmail} autocomplete="email" data-testid="new-user-email" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">Password</div><div class="pref-hint">At least 8 characters.</div></div>
+              {@render prefText("Password", "At least 8 characters.")}
               <input class="row-input" type="password" bind:value={newUserPassword} autocomplete="new-password" data-testid="new-user-password" />
             </label>
             <div class="pref-row">
-              <div>
-                <div class="pref-label">Admin</div>
-                <div class="pref-hint">Grants access to Branding / Database / Sessions / Users / LLM.</div>
-              </div>
+              {@render prefText("Admin", "Grants access to Branding / Database / Sessions / Users / LLM.")}
               <div class="seg">
                 <button class:on={newUserIsAdmin} on:click={() => (newUserIsAdmin = true)} data-testid="new-user-admin-on">Yes</button>
                 <button class:on={!newUserIsAdmin} on:click={() => (newUserIsAdmin = false)} data-testid="new-user-admin-off">No</button>
@@ -2509,10 +2446,7 @@
           </div>
           <div class="card">
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Preset</div>
-                <div class="pref-hint">Common session lifetimes.</div>
-              </div>
+              {@render prefText("Preset", "Common session lifetimes.")}
               <select class="row-input" bind:value={sessionTTLDraft} data-testid="session-preset">
                 {#each ttlPresets as p}
                   <option value={p.seconds}>{p.label}</option>
@@ -2520,10 +2454,7 @@
               </select>
             </label>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Custom</div>
-                <div class="pref-hint">Exact lifetime in seconds.</div>
-              </div>
+              {@render prefText("Custom", "Exact lifetime in seconds.")}
               <input
                 class="row-input"
                 type="number"
@@ -2556,15 +2487,15 @@
           <div class="card">
             <div class="card-head"><h4>Relay</h4></div>
             <label class="pref-row">
-              <div><div class="pref-label">SMTP host</div></div>
+              {@render prefText("SMTP host")}
               <input class="row-input" type="text" bind:value={emailDraft.host} placeholder="smtp.example.com" data-testid="smtp-host" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">Port</div></div>
+              {@render prefText("Port")}
               <input class="row-input num" type="number" min="1" max="65535" bind:value={emailDraft.port} data-testid="smtp-port" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">Username</div></div>
+              {@render prefText("Username")}
               <input class="row-input" type="text" bind:value={emailDraft.username} autocomplete="off" data-testid="smtp-user" />
             </label>
             <label class="pref-row">
@@ -2577,14 +2508,11 @@
               <input class="row-input" type="password" bind:value={emailDraft.password} autocomplete="new-password" data-testid="smtp-password" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">From address</div></div>
+              {@render prefText("From address")}
               <input class="row-input" type="email" bind:value={emailDraft.from} placeholder="ember@example.com" data-testid="smtp-from" />
             </label>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Use STARTTLS</div>
-                <div class="pref-hint">Recommended for submission ports (587). Disable only for a relay that doesn't support it.</div>
-              </div>
+              {@render prefText("Use STARTTLS", "Recommended for submission ports (587). Disable only for a relay that doesn't support it.")}
               <span class="switch">
                 <input type="checkbox" bind:checked={emailDraft.starttls} data-testid="smtp-starttls" />
                 <span class="track" aria-hidden="true"></span>
@@ -2592,10 +2520,7 @@
             </label>
             {#if emailLoaded?.smtp.password_set}
               <label class="pref-row">
-                <div>
-                  <div class="pref-label">Clear stored password</div>
-                  <div class="pref-hint">Remove the saved password on the next save.</div>
-                </div>
+                {@render prefText("Clear stored password", "Remove the saved password on the next save.")}
                 <span class="switch">
                   <input type="checkbox" bind:checked={emailDraft.clear_password} data-testid="smtp-clear-password" />
                   <span class="track" aria-hidden="true"></span>
@@ -2617,10 +2542,7 @@
               <p>Uses the live SMTP settings above. Save first if you've made changes.</p>
             </div>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Recipient</div>
-                <div class="pref-hint">Defaults to your account email.</div>
-              </div>
+              {@render prefText("Recipient", "Defaults to your account email.")}
               <input class="row-input" type="email" bind:value={testRecipient} placeholder="you@example.com" data-testid="smtp-test-to" />
             </label>
             <div class="actions">
@@ -2636,7 +2558,7 @@
               <p>When a new feed or starter pack is added, articles published more than this many hours ago are skipped. Subsequent polls are unaffected. Set to 0 to ingest a feed's full upstream history.</p>
             </div>
             <label class="pref-row">
-              <div><div class="pref-label">Hours</div></div>
+              {@render prefText("Hours")}
               <input class="row-input num" type="number" min="0" max="8760" bind:value={emailDraft.initial_backlog_hours} data-testid="backlog-hours" />
             </label>
             <div class="actions">
@@ -2659,10 +2581,7 @@
           <div class="card">
             <div class="card-head"><h4>Polling</h4></div>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Check feeds every</div>
-                <div class="pref-hint">Adaptive — busy feeds poll faster, quiet ones slower, never below this floor. Range: 5 minutes to 24 hours.</div>
-              </div>
+              {@render prefText("Check feeds every", "Adaptive — busy feeds poll faster, quiet ones slower, never below this floor. Range: 5 minutes to 24 hours.")}
               <select class="row-input" bind:value={feedSettings.poll_min_interval_seconds} data-testid="poll-interval">
                 {#each pollIntervalPresets as p}
                   <option value={p.seconds}>{p.label}</option>
@@ -2696,10 +2615,7 @@
               </div>
             </label>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Check for updates</div>
-                <div class="pref-hint">Once a day, ask GitHub whether a newer Ember release exists and show admins a hint. No data about your instance is sent. Turn off to stop the outbound call.</div>
-              </div>
+              {@render prefText("Check for updates", "Once a day, ask GitHub whether a newer Ember release exists and show admins a hint. No data about your instance is sent. Turn off to stop the outbound call.")}
               <span class="switch">
                 <input type="checkbox" bind:checked={feedSettings.update_check_enabled} data-testid="update-check-enabled" />
                 <span class="track" aria-hidden="true"></span>
@@ -2753,20 +2669,20 @@
               </div>
             {:else if $updateInfo}
               <div class="pref-row">
-                <div><div class="pref-label">Updates</div></div>
+                {@render prefText("Updates")}
                 <span class="hint" data-testid="about-uptodate">Up to date</span>
               </div>
             {/if}
             <div class="pref-row">
-              <div><div class="pref-label">Project</div></div>
+              {@render prefText("Project")}
               <a href="https://github.com/brandonhon/ember" target="_blank" rel="noopener noreferrer">github.com/brandonhon/ember</a>
             </div>
             <div class="pref-row">
-              <div><div class="pref-label">Documentation</div></div>
+              {@render prefText("Documentation")}
               <a href="https://ember-rss.com" target="_blank" rel="noopener noreferrer">ember-rss.com</a>
             </div>
             <div class="pref-row">
-              <div><div class="pref-label">License</div></div>
+              {@render prefText("License")}
               <a href="https://github.com/brandonhon/ember/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a>
             </div>
           </div>
