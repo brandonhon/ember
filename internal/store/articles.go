@@ -160,12 +160,7 @@ func (s *Store) GetArticle(ctx context.Context, id int64) (models.Article, error
 // `s.summarize`, and a non-subscriber's NULL falls through to the summary.
 func (s *Store) GetArticleForUser(ctx context.Context, userID, articleID int64) (models.ArticleView, error) {
 	row := s.DB.QueryRowContext(ctx, `
-		SELECT a.id, a.feed_id, a.guid, IFNULL(a.url,''), a.title, IFNULL(a.author,''),
-		       IFNULL(a.content_html,''), IFNULL(a.content_text,''), IFNULL(a.cleaned_html,''),
-		       `+summaryProjection+`,
-		       IFNULL(a.image_url,''), IFNULL(a.published_at,0),
-		       a.fetched_at, a.content_hash, IFNULL(a.tags,''),
-		       IFNULL(st.is_read,0), IFNULL(st.is_starred,0), IFNULL(st.is_later,0)
+		SELECT `+articleViewCols(withCleanedHTML)+`
 		FROM articles a
 		LEFT JOIN subscriptions s ON s.feed_id = a.feed_id AND s.user_id = ?
 		LEFT JOIN article_state st ON st.article_id = a.id AND st.user_id = ?
@@ -173,20 +168,13 @@ func (s *Store) GetArticleForUser(ctx context.Context, userID, articleID int64) 
 			SELECT 1 FROM shares sh WHERE sh.article_id = a.id AND sh.to_user = ?
 		))`, userID, userID, articleID, userID)
 	var v models.ArticleView
-	var ir, is, il int
-	err := row.Scan(&v.ID, &v.FeedID, &v.GUID, &v.URL, &v.Title, &v.Author,
-		&v.ContentHTML, &v.ContentText, &v.CleanedHTML, &v.Summary, &v.SummaryModel,
-		&v.ImageURL, &v.PublishedAt, &v.FetchedAt, &v.ContentHash, &v.Tags,
-		&ir, &is, &il)
+	err := scanArticleView(row, &v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.ArticleView{}, ErrNotFound
 	}
 	if err != nil {
 		return models.ArticleView{}, err
 	}
-	v.IsRead = ir == 1
-	v.IsStarred = is == 1
-	v.IsLater = il == 1
 	return v, nil
 }
 
@@ -533,6 +521,38 @@ type ListArticlesQuery struct {
 const summaryProjection = `CASE WHEN s.summarize = 0 THEN '' ELSE IFNULL(a.summary,'') END, ` +
 	`CASE WHEN s.summarize = 0 THEN '' ELSE IFNULL(a.summary_model,'') END`
 
+// withCleanedHTML is the cleaned_html expression for articleViewCols. Search
+// passes an empty SQL string literal instead, so its hits never carry the
+// cleaned body.
+const withCleanedHTML = `IFNULL(a.cleaned_html,'')`
+
+// articleViewCols is the ArticleView projection shared by GetArticleForUser,
+// ListArticles and Search, in scanArticleView's order. Parameterless for the
+// same reason as summaryProjection; it needs aliases `a`, `s` and `st`.
+func articleViewCols(cleanedHTML string) string {
+	return `a.id, a.feed_id, a.guid, IFNULL(a.url,''), a.title, IFNULL(a.author,''),
+       IFNULL(a.content_html,''), IFNULL(a.content_text,''), ` + cleanedHTML + `,
+       ` + summaryProjection + `,
+       IFNULL(a.image_url,''), IFNULL(a.published_at,0),
+       a.fetched_at, a.content_hash, IFNULL(a.tags,''),
+       IFNULL(st.is_read,0), IFNULL(st.is_starred,0), IFNULL(st.is_later,0)`
+}
+
+// scanArticleView scans an articleViewCols row into v. extra receives any
+// call-specific trailing columns (dup_count, rank).
+func scanArticleView(row scannable, v *models.ArticleView, extra ...any) error {
+	var ir, is, il int
+	dest := append([]any{&v.ID, &v.FeedID, &v.GUID, &v.URL, &v.Title, &v.Author,
+		&v.ContentHTML, &v.ContentText, &v.CleanedHTML, &v.Summary, &v.SummaryModel,
+		&v.ImageURL, &v.PublishedAt, &v.FetchedAt, &v.ContentHash, &v.Tags,
+		&ir, &is, &il}, extra...)
+	err := row.Scan(dest...)
+	v.IsRead = ir == 1
+	v.IsStarred = is == 1
+	v.IsLater = il == 1
+	return err
+}
+
 // summaryGate returns the predicate deciding whether an article is visible
 // under the AI-summary gate, for the given table alias, plus its args.
 //
@@ -777,12 +797,7 @@ func (s *Store) ListArticles(ctx context.Context, userID int64, q ListArticlesQu
 	// tells the SPA "this article also appeared in N other feeds you follow"
 	// and lets it render a pill.
 	query := fmt.Sprintf(`
-SELECT a.id, a.feed_id, a.guid, IFNULL(a.url,''), a.title, IFNULL(a.author,''),
-       IFNULL(a.content_html,''), IFNULL(a.content_text,''), IFNULL(a.cleaned_html,''),
-       `+summaryProjection+`,
-       IFNULL(a.image_url,''), IFNULL(a.published_at,0),
-       a.fetched_at, a.content_hash, IFNULL(a.tags,''),
-       IFNULL(st.is_read,0), IFNULL(st.is_starred,0), IFNULL(st.is_later,0),
+SELECT `+articleViewCols(withCleanedHTML)+`,
        CASE WHEN IFNULL(a.cluster_id,'') = '' AND IFNULL(a.title_fingerprint,'') = '' THEN 0 ELSE (
            SELECT COUNT(*) FROM articles a4
            JOIN subscriptions s4 ON s4.feed_id = a4.feed_id AND s4.user_id = ?
@@ -804,27 +819,11 @@ LIMIT ?`, from, where)
 	args = append([]any{userID}, args...)
 	args = append(args, q.Limit)
 
-	rows, err := s.reader().QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []models.ArticleView
-	for rows.Next() {
+	return queryAll(ctx, s.reader(), func(r scannable) (models.ArticleView, error) {
 		var v models.ArticleView
-		var ir, is, il int
-		if err := rows.Scan(&v.ID, &v.FeedID, &v.GUID, &v.URL, &v.Title, &v.Author,
-			&v.ContentHTML, &v.ContentText, &v.CleanedHTML, &v.Summary, &v.SummaryModel,
-			&v.ImageURL, &v.PublishedAt, &v.FetchedAt, &v.ContentHash, &v.Tags,
-			&ir, &is, &il, &v.DupCount); err != nil {
-			return nil, err
-		}
-		v.IsRead = ir == 1
-		v.IsStarred = is == 1
-		v.IsLater = il == 1
-		out = append(out, v)
-	}
-	return out, rows.Err()
+		err := scanArticleView(r, &v, &v.DupCount)
+		return v, err
+	}, query, args...)
 }
 
 // CountArticles returns how many articles match the same filter ListArticles

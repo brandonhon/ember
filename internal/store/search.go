@@ -32,12 +32,7 @@ func (s *Store) Search(ctx context.Context, userID int64, query string, limit in
 		return nil, nil
 	}
 	rows, err := s.reader().QueryContext(ctx, `
-		SELECT a.id, a.feed_id, a.guid, IFNULL(a.url,''), a.title, IFNULL(a.author,''),
-		       IFNULL(a.content_html,''), IFNULL(a.content_text,''),
-		       `+summaryProjection+`,
-		       IFNULL(a.image_url,''), IFNULL(a.published_at,0),
-		       a.fetched_at, a.content_hash, IFNULL(a.tags,''),
-		       IFNULL(st.is_read,0), IFNULL(st.is_starred,0), IFNULL(st.is_later,0),
+		SELECT `+articleViewCols(`''`)+`,
 		       bm25(articles_fts) AS rank
 		FROM articles_fts
 		JOIN articles a ON a.id = articles_fts.rowid
@@ -56,23 +51,11 @@ func (s *Store) Search(ctx context.Context, userID int64, query string, limit in
 		}
 		return nil, err
 	}
-	defer rows.Close()
-	var out []SearchResult
-	for rows.Next() {
+	return scanAll(rows, func(row scannable) (SearchResult, error) {
 		var r SearchResult
-		var ir, is, il int
-		if err := rows.Scan(&r.ID, &r.FeedID, &r.GUID, &r.URL, &r.Title, &r.Author,
-			&r.ContentHTML, &r.ContentText, &r.Summary, &r.SummaryModel,
-			&r.ImageURL, &r.PublishedAt, &r.FetchedAt, &r.ContentHash, &r.Tags,
-			&ir, &is, &il, &r.Rank); err != nil {
-			return nil, err
-		}
-		r.IsRead = ir == 1
-		r.IsStarred = is == 1
-		r.IsLater = il == 1
-		out = append(out, r)
-	}
-	return out, rows.Err()
+		err := scanArticleView(row, &r.ArticleView, &r.Rank)
+		return r, err
+	})
 }
 
 // isFTSQueryError reports whether err is a SQLite FTS5 MATCH-syntax error
