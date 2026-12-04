@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, ApiError } from "../lib/api";
+  import { api } from "../lib/api";
+  import { errMessage } from "../lib/action.svelte";
   import { user, articles } from "../lib/stores";
   import type { User } from "../lib/types";
 
@@ -37,7 +38,7 @@
       const res = await api.listUsers();
       users = (res.data ?? []).filter((u) => u.id !== $user?.id);
     } catch (e) {
-      error = e instanceof ApiError ? e.message : String(e);
+      error = errMessage(e);
     }
   });
 
@@ -53,7 +54,7 @@
       sent = true;
       setTimeout(onClose, 800);
     } catch (e) {
-      error = e instanceof ApiError ? e.message : String(e);
+      error = errMessage(e);
     } finally {
       busy = false;
     }

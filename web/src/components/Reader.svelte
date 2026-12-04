@@ -14,7 +14,8 @@
     loadArticles,
   } from "../lib/stores";
   import type { FeedWithCounts } from "../lib/types";
-  import { api, ApiError } from "../lib/api";
+  import { api } from "../lib/api";
+  import { errMessage } from "../lib/action.svelte";
   import { forceNewTabLinks } from "../lib/links";
   import ShareModal from "./ShareModal.svelte";
 
@@ -195,7 +196,7 @@
         extractMsg = "Updated";
       }
     } catch (err) {
-      extractMsg = err instanceof ApiError ? err.message : String(err);
+      extractMsg = errMessage(err);
     } finally {
       extractBusy = false;
       setTimeout(() => (extractMsg = ""), 3000);
@@ -218,7 +219,7 @@
       showMutePicker = false;
       setTimeout(() => (boardMsg = ""), 2400);
     } catch (err) {
-      boardMsg = err instanceof ApiError ? err.message : String(err);
+      boardMsg = errMessage(err);
       setTimeout(() => (boardMsg = ""), 4000);
     } finally {
       muteBusy = false;
@@ -245,7 +246,7 @@
       boardMsg = `Added to "${boardName}"`;
       setTimeout(() => (boardMsg = ""), 2400);
     } catch (err) {
-      boardMsg = err instanceof ApiError ? err.message : String(err);
+      boardMsg = errMessage(err);
       setTimeout(() => (boardMsg = ""), 4000);
     }
   }
@@ -270,7 +271,7 @@
         void loadArticles(v);
       }
     } catch (err) {
-      boardMsg = err instanceof ApiError ? err.message : String(err);
+      boardMsg = errMessage(err);
       setTimeout(() => (boardMsg = ""), 4000);
     }
   }

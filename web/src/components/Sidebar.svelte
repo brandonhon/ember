@@ -11,7 +11,8 @@
     savedSearches,
     summariesEnabled,
   } from "../lib/stores";
-  import { api, ApiError } from "../lib/api";
+  import { api } from "../lib/api";
+  import { errMessage } from "../lib/action.svelte";
   import type { Board, DiscoveredFeed, FeedWithCounts } from "../lib/types";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import FeedPickerModal from "./FeedPickerModal.svelte";
@@ -792,7 +793,7 @@
       await api.addFeed(feedsFound.length === 1 ? feedsFound[0].url : url, newFeedCategoryArg());
       await afterFeedsAdded();
     } catch (err) {
-      addError = err instanceof ApiError ? err.message : String(err);
+      addError = errMessage(err);
     } finally {
       addingFeed = false;
     }

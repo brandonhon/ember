@@ -26,6 +26,7 @@
   import { onMount } from "svelte";
   import { refreshSidebar, loadArticles, activeView, smartCounts, refreshSmartCounts } from "../lib/stores";
   import { DEMO, notifyDemoBlocked } from "../demo/demo";
+  import { Action, errMessage } from "../lib/action.svelte";
   import FilterManager from "./FilterManager.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
 
@@ -109,31 +110,24 @@
   let ttStarred = $state(true);
   let ttArchived = $state(true);
   // TT-RSS importer state (live pull + file upload).
-  let importBusy = $state(false);
-  let importMsg = $state("");
-  let importErr = $state("");
+  const importAct = new Action();
   // OPML importer state — kept separate so an OPML import has its own status and
   // never touches the TT-RSS card (or disables its inputs).
-  let opmlBusy = $state(false);
-  let opmlMsg = $state("");
-  let opmlErr = $state("");
+  const opmlAct = new Action();
   let ttrssFileInput: HTMLInputElement | undefined = $state();
   let opmlFileInput: HTMLInputElement | undefined = $state();
 
   async function ttrssLivePull() {
     if (DEMO) { notifyDemoBlocked(); return; }
     if (!ttUrl.trim() || !ttUser.trim()) {
-      importErr = "URL and username are required";
+      importAct.err = "URL and username are required";
       return;
     }
     if (!ttFeeds && !ttStarred && !ttArchived) {
-      importErr = "Pick at least one of Subscriptions / Starred / Archived";
+      importAct.err = "Pick at least one of Subscriptions / Starred / Archived";
       return;
     }
-    importErr = "";
-    importMsg = "";
-    importBusy = true;
-    try {
+    await importAct.run(async () => {
       const res = await api.importTTRSSAPI({
         url: ttUrl.trim(),
         username: ttUser.trim(),
@@ -151,32 +145,28 @@
       }
       if (ttStarred || ttArchived)
         parts.push(`${res.data.imported} of ${res.data.total} articles`);
-      importMsg = `Migrated ${parts.join(" and ")}.`;
+      importAct.msg = `Migrated ${parts.join(" and ")}.`;
       await refreshSidebar();
-    } catch (e) {
-      importErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      importBusy = false;
-    }
+    });
   }
 
   async function ttrssFilePick(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
-    importErr = "";
-    importMsg = "Importing…";
-    importBusy = true;
+    importAct.err = "";
+    importAct.msg = "Importing…";
+    importAct.busy = true;
     try {
       const res = await api.importTTRSS(file);
-      importMsg = `Imported ${res.data.imported} of ${res.data.total} articles.`;
+      importAct.msg = `Imported ${res.data.imported} of ${res.data.total} articles.`;
       await refreshSidebar();
     } catch (err) {
-      importErr = err instanceof ApiError ? err.message : String(err);
-      importMsg = "";
+      importAct.err = errMessage(err);
+      importAct.msg = "";
     } finally {
       input.value = "";
-      importBusy = false;
+      importAct.busy = false;
     }
   }
 
@@ -184,20 +174,20 @@
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
-    opmlErr = "";
-    opmlMsg = `Importing ${file.name}…`;
-    opmlBusy = true;
+    opmlAct.err = "";
+    opmlAct.msg = `Importing ${file.name}…`;
+    opmlAct.busy = true;
     try {
       const res = await api.importOPML(file);
       const n = res.data.imported;
-      opmlMsg = `Imported ${n} ${n === 1 ? "subscription" : "subscriptions"}.`;
+      opmlAct.msg = `Imported ${n} ${n === 1 ? "subscription" : "subscriptions"}.`;
       await refreshSidebar();
     } catch (err) {
-      opmlErr = err instanceof ApiError ? err.message : String(err);
-      opmlMsg = "";
+      opmlAct.err = errMessage(err);
+      opmlAct.msg = "";
     } finally {
       input.value = "";
-      opmlBusy = false;
+      opmlAct.busy = false;
     }
   }
 
@@ -213,7 +203,7 @@
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
-      opmlErr = err instanceof ApiError ? err.message : String(err);
+      opmlAct.err = errMessage(err);
     }
   }
 
@@ -267,108 +257,72 @@
 
   // Daily digest state -------------------------------------------------
   let digest = $state<UserDigest | null>(null);
-  let digestErr = $state("");
-  let digestMsg = $state("");
-  let digestBusy = $state(false);
+  const digestAct = new Action();
   async function loadDigest() {
-    digestErr = "";
-    try {
+    await digestAct.attempt(async () => {
       const res = await api.getDigest();
       digest = res.data;
-    } catch (e) {
-      digestErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
   async function saveDigest() {
-    if (!digest) return;
-    digestBusy = true;
-    digestMsg = "";
-    digestErr = "";
-    try {
+    const d = digest;
+    if (!d) return;
+    await digestAct.run(async () => {
       // Send only the fields the client owns. user_id / last_sent_at are
       // server-set; posting the whole GET response back is what broke saving
       // (issue #161).
       const res = await api.setDigest({
-        enabled: digest.enabled,
-        view_kind: digest.view_kind,
-        view_value: digest.view_value,
-        hour_utc: digest.hour_utc,
-        minute_utc: digest.minute_utc,
-        email_override: digest.email_override,
+        enabled: d.enabled,
+        view_kind: d.view_kind,
+        view_value: d.view_value,
+        hour_utc: d.hour_utc,
+        minute_utc: d.minute_utc,
+        email_override: d.email_override,
       });
       digest = res.data;
-      digestMsg = "Saved";
-    } catch (e) {
-      digestErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      digestBusy = false;
-      setTimeout(() => (digestMsg = ""), 3000);
-    }
+      digestAct.msg = "Saved";
+    }, { clearMs: 3000 });
   }
 
   // Reading stats state -----------------------------------------------
   let statsData = $state<UserStats | null>(null);
-  let statsErr = $state("");
+  const statsAct = new Action();
   async function loadStats() {
-    statsErr = "";
-    try {
+    await statsAct.attempt(async () => {
       const res = await api.getStats();
       statsData = res.data;
-    } catch (e) {
-      statsErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
 
   // Database admin state ----------------------------------------------
   let dbState = $state<DBStatus | null>(null);
-  let dbErr = $state("");
-  let dbMsg = $state("");
+  const dbAct = new Action();
   let dbBusy = $state("");
+  const setDBBusy = (key: string) => (on: boolean) => (dbBusy = on ? key : "");
   // "Back up now" status is shown next to the button (under the Run now row),
   // not at the top of the section with the schedule/cleanup messages.
-  let backupErr = $state("");
-  let backupMsg = $state("");
+  const backupAct = new Action();
   // "Export now" status, shown by the OPML export button (below Save schedule).
-  let opmlExportErr = $state("");
-  let opmlExportMsg = $state("");
+  const opmlExportAct = new Action();
   async function loadDB() {
-    dbErr = "";
-    try {
+    await dbAct.attempt(async () => {
       const res = await api.getDBStatus();
       dbState = res.data;
-    } catch (e) {
-      dbErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
   async function runBackup() {
-    dbBusy = "backup";
-    backupMsg = "";
-    backupErr = "";
-    try {
+    await backupAct.run(async () => {
       await api.dbBackup();
       await loadDB();
-      backupMsg = "Backup created";
-    } catch (e) {
-      backupErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      dbBusy = "";
-      setTimeout(() => (backupMsg = ""), 3000);
-    }
+      backupAct.msg = "Backup created";
+    }, { clearMs: 3000, busy: setDBBusy("backup") });
   }
   async function opmlExportNow() {
-    dbBusy = "opml-export";
-    opmlExportMsg = "";
-    opmlExportErr = "";
-    try {
+    await opmlExportAct.run(async () => {
       await api.opmlExportNow();
       await loadDB();
-      opmlExportMsg = "Export created";
-    } catch (e) {
-      opmlExportErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      dbBusy = "";
-      setTimeout(() => (opmlExportMsg = ""), 3000);
-    }
+      opmlExportAct.msg = "Export created";
+    }, { clearMs: 3000, busy: setDBBusy("opml-export") });
   }
   function askDeleteBackup(name: string) {
     confirmReq = {
@@ -380,15 +334,15 @@
     };
   }
   async function deleteBackupFile(name: string) {
-    backupErr = "";
-    backupMsg = "";
+    backupAct.err = "";
+    backupAct.msg = "";
     try {
       await api.deleteBackup(name);
       await loadDB();
-      backupMsg = "Backup deleted";
-      setTimeout(() => (backupMsg = ""), 3000);
+      backupAct.msg = "Backup deleted";
+      setTimeout(() => (backupAct.msg = ""), 3000);
     } catch (e) {
-      backupErr = e instanceof ApiError ? e.message : String(e);
+      backupAct.err = errMessage(e);
     }
   }
   function askDeleteExport(name: string) {
@@ -401,15 +355,15 @@
     };
   }
   async function deleteExportFile(name: string) {
-    opmlExportErr = "";
-    opmlExportMsg = "";
+    opmlExportAct.err = "";
+    opmlExportAct.msg = "";
     try {
       await api.deleteExport(name);
       await loadDB();
-      opmlExportMsg = "Export deleted";
-      setTimeout(() => (opmlExportMsg = ""), 3000);
+      opmlExportAct.msg = "Export deleted";
+      setTimeout(() => (opmlExportAct.msg = ""), 3000);
     } catch (e) {
-      opmlExportErr = e instanceof ApiError ? e.message : String(e);
+      opmlExportAct.err = errMessage(e);
     }
   }
   function askCleanup() {
@@ -423,45 +377,31 @@
   }
   async function runCleanup() {
     if (!dbState) return;
-    dbBusy = "cleanup";
-    dbMsg = "";
-    dbErr = "";
-    try {
-      const res = await api.dbCleanup(dbState.cleanup_older_days);
+    const days = dbState.cleanup_older_days;
+    await dbAct.run(async () => {
+      const res = await api.dbCleanup(days);
       const { articles_deleted, bytes_reclaimed } = res.data;
       const mib = (bytes_reclaimed / (1024 * 1024)).toFixed(1);
-      dbMsg = `Deleted ${articles_deleted} articles, reclaimed ${mib} MiB`;
+      dbAct.msg = `Deleted ${articles_deleted} articles, reclaimed ${mib} MiB`;
       await loadDB();
-    } catch (e) {
-      dbErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      dbBusy = "";
-      setTimeout(() => (dbMsg = ""), 5000);
-    }
+    }, { clearMs: 5000, busy: setDBBusy("cleanup") });
   }
   async function saveDBSchedule() {
     if (!dbState) return;
-    dbBusy = "schedule";
-    dbMsg = "";
-    dbErr = "";
-    try {
+    const s = dbState;
+    await dbAct.run(async () => {
       await api.dbSchedule({
-        backup_schedule: dbState.backup_schedule as "off" | "daily" | "weekly",
-        backup_keep_count: dbState.backup_keep_count,
-        backup_dir: dbState.backup_dir,
-        cleanup_schedule: dbState.cleanup_schedule as "off" | "weekly" | "monthly",
-        cleanup_older_days: dbState.cleanup_older_days,
-        opml_schedule: (dbState.opml_schedule || "off") as "off" | "weekly" | "monthly",
-        opml_export_dir: dbState.opml_export_dir,
-        opml_keep: dbState.opml_keep,
+        backup_schedule: s.backup_schedule as "off" | "daily" | "weekly",
+        backup_keep_count: s.backup_keep_count,
+        backup_dir: s.backup_dir,
+        cleanup_schedule: s.cleanup_schedule as "off" | "weekly" | "monthly",
+        cleanup_older_days: s.cleanup_older_days,
+        opml_schedule: (s.opml_schedule || "off") as "off" | "weekly" | "monthly",
+        opml_export_dir: s.opml_export_dir,
+        opml_keep: s.opml_keep,
       });
-      dbMsg = "Schedule saved";
-    } catch (e) {
-      dbErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      dbBusy = "";
-      setTimeout(() => (dbMsg = ""), 3000);
-    }
+      dbAct.msg = "Schedule saved";
+    }, { clearMs: 3000, busy: setDBBusy("schedule") });
   }
   function gibBytes(b: number): string {
     if (!b) return "—";
@@ -477,26 +417,16 @@
 
   // Branding admin state ----------------------------------------------
   let brandingDraft = $state({ name: "", page_title: "", favicon_url: "" });
-  let brandingMsg = $state("");
-  let brandingErr = $state("");
-  let brandingBusy = $state(false);
+  const brandingAct = new Action();
   function loadBrandingDraft() {
     brandingDraft = { name: $branding.name, page_title: $branding.page_title, favicon_url: $branding.favicon_url };
   }
   async function saveBranding() {
-    brandingBusy = true;
-    brandingMsg = "";
-    brandingErr = "";
-    try {
+    await brandingAct.run(async () => {
       await api.setBranding(brandingDraft);
       await refreshBranding();
-      brandingMsg = "Saved";
-    } catch (e) {
-      brandingErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      brandingBusy = false;
-      setTimeout(() => (brandingMsg = ""), 3000);
-    }
+      brandingAct.msg = "Saved";
+    }, { clearMs: 3000 });
   }
   async function resetBranding() {
     brandingDraft = { name: "", page_title: "", favicon_url: "" };
@@ -507,8 +437,8 @@
   // Starter pack state ------------------------------------------------
   let starterPacks = $state<StarterPack[]>([]);
   let starterBusy = $state<string>("");
-  let starterMsg = $state<string>("");
-  let starterErr = $state<string>("");
+  const starterAct = new Action();
+  const setStarterBusy = (slug: string) => (on: boolean) => (starterBusy = on ? slug : "");
 
   // A pack is "installed" when the user is subscribed to every feed in it;
   // the button label then flips from Add to Remove.
@@ -522,22 +452,19 @@
       const res = await api.listStarterPacks();
       starterPacks = res.data ?? [];
     } catch (e) {
-      starterErr = e instanceof ApiError ? e.message : String(e);
+      starterAct.err = errMessage(e);
     }
   }
 
   async function importStarter(slug: string) {
-    starterBusy = slug;
-    starterMsg = "";
-    starterErr = "";
-    try {
+    await starterAct.run(async () => {
       const res = await api.importStarterPack(slug);
       const r: StarterImportResult = res.data;
       const parts: string[] = [];
       if (r.feeds_added) parts.push(`${r.feeds_added} added`);
       if (r.already_had) parts.push(`${r.already_had} already subscribed`);
       if (r.failed_urls?.length) parts.push(`${r.failed_urls.length} failed`);
-      starterMsg = parts.join(" · ") || "Nothing to add";
+      starterAct.msg = parts.join(" · ") || "Nothing to add";
       await refreshSidebar();
       // Starter-pack ingest runs in detached goroutines; the first refresh
       // sees the new feeds but not yet the articles/summary-queue. Pull the
@@ -545,44 +472,31 @@
       await loadArticles($activeView);
       setTimeout(() => { void refreshSidebar(); }, 2000);
       await loadStarterPacks();
-    } catch (e) {
-      starterErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      starterBusy = "";
-      setTimeout(() => (starterMsg = ""), 4000);
-    }
+    }, { clearMs: 4000, busy: setStarterBusy(slug) });
   }
 
   async function removeStarter(slug: string) {
     if (!confirm("Unsubscribe from every feed in this pack? Feeds you have starred articles in are not deleted.")) {
       return;
     }
-    starterBusy = slug;
-    starterMsg = "";
-    starterErr = "";
-    try {
+    await starterAct.run(async () => {
       const res = await api.removeStarterPack(slug);
       const r = res.data;
       const parts: string[] = [];
       if (r.feeds_removed) parts.push(`${r.feeds_removed} removed`);
       if (r.not_subscribed) parts.push(`${r.not_subscribed} not subscribed`);
       if (r.category_removed) parts.push("folder cleared");
-      starterMsg = parts.join(" · ") || "Nothing to remove";
+      starterAct.msg = parts.join(" · ") || "Nothing to remove";
       await refreshSidebar();
       await loadStarterPacks();
-    } catch (e) {
-      starterErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      starterBusy = "";
-      setTimeout(() => (starterMsg = ""), 4000);
-    }
+    }, { clearMs: 4000, busy: setStarterBusy(slug) });
   }
 
   // LLM admin state ---------------------------------------------------
   let llm = $state<LLMStatus | null>(null);
-  let llmErr = $state<string>("");
-  let llmMsg = $state<string>("");
+  const llmAct = new Action();
   let llmBusy = $state<string>(""); // active action: "switch:<model>", "pull:<model>", etc.
+  const setLLMBusy = (key: string) => (on: boolean) => (llmBusy = on ? key : "");
   let pullInput = $state<string>("");
 
   // Backend selection (#200). backendKey is write-only in both directions: the
@@ -621,10 +535,7 @@
 
   async function saveBackend(clearKey = false) {
     if (DEMO) { notifyDemoBlocked(); return; }
-    backendBusy = true;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       await api.setLLMBackend({
         backend,
         base_url: backendBaseURL,
@@ -636,17 +547,12 @@
       // ResolveBackendSettings then falls back to EMBER_SUMMARY_API_KEY. When
       // one is set in the environment a key is still in force afterwards, and
       // api_key_set correctly stays true — the message must not claim otherwise.
-      llmMsg = clearKey ? "Stored key cleared — any EMBER_SUMMARY_API_KEY still applies" : "Saved";
+      llmAct.msg = clearKey ? "Stored key cleared — any EMBER_SUMMARY_API_KEY still applies" : "Saved";
       await loadLLM();
       // summaries_enabled reads back false while no usable backend is wired
       // up, so the Summaries card has to be refreshed alongside this one.
       await loadSummaryGrace();
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      backendBusy = false;
-      setTimeout(() => (llmMsg = ""), 3000);
-    }
+    }, { clearMs: 3000, busy: (on) => (backendBusy = on) });
   }
 
   // Summary grace window (admin). Lives in app_settings, not the LLM status
@@ -680,40 +586,24 @@
       summariesEnabled = res.data.summaries_enabled;
       summarizeMode = res.data.summarize_mode;
     } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
+      llmAct.err = errMessage(e);
     }
   }
   async function saveSummaryGrace() {
     if (DEMO) { notifyDemoBlocked(); return; }
-    summaryGraceBusy = true;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       const res = await api.setAdminSettings({ summary_grace_seconds: Number(summaryGrace) });
       summaryGrace = res.data.summary_grace_seconds;
-      llmMsg = "Saved";
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      summaryGraceBusy = false;
-      setTimeout(() => (llmMsg = ""), 3000);
-    }
+      llmAct.msg = "Saved";
+    }, { clearMs: 3000, busy: (on) => (summaryGraceBusy = on) });
   }
   async function saveSummaryTimeout() {
     if (DEMO) { notifyDemoBlocked(); return; }
-    summaryTimeoutBusy = true;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       const res = await api.setAdminSettings({ summary_timeout_seconds: Number(summaryTimeout) });
       summaryTimeout = res.data.summary_timeout_seconds;
-      llmMsg = "Saved";
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      summaryTimeoutBusy = false;
-      setTimeout(() => (llmMsg = ""), 3000);
-    }
+      llmAct.msg = "Saved";
+    }, { clearMs: 3000, busy: (on) => (summaryTimeoutBusy = on) });
   }
 
   // Summaries on/off (#198). Turning it off drains the pending queue
@@ -721,18 +611,11 @@
   // smartCounts after so the sidebar's "Summarizing N…" indicator moves.
   async function setSummaries(on: boolean) {
     if (DEMO) { notifyDemoBlocked(); return; }
-    summariesBusy = true;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       const res = await api.setAdminSettings({ summaries_enabled: on });
       summariesEnabled = res.data.summaries_enabled;
       await refreshSmartCounts();
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      summariesBusy = false;
-    }
+    }, { busy: (b) => (summariesBusy = b) });
   }
 
   // Server-wide summarization mode (#199). Switching to on-demand leaves
@@ -741,81 +624,48 @@
   // per-feed switch to "every article" is the one that backfills.
   async function setMode(mode: string) {
     if (DEMO) { notifyDemoBlocked(); return; }
-    summarizeModeBusy = true;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       const res = await api.setAdminSettings({ summarize_mode: mode });
       summarizeMode = res.data.summarize_mode;
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      summarizeModeBusy = false;
-    }
+    }, { busy: (on) => (summarizeModeBusy = on) });
   }
 
+  const setQueueBusy = (key: string) => (on: boolean) => (queueBusy = on ? key : "");
   async function drainQueue() {
     if (DEMO) { notifyDemoBlocked(); return; }
-    queueBusy = "drain";
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       const res = await api.drainSummaryQueue();
-      llmMsg = `Drained ${res.data.drained}`;
+      llmAct.msg = `Drained ${res.data.drained}`;
       await refreshSmartCounts();
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      queueBusy = "";
-      setTimeout(() => (llmMsg = ""), 3000);
-    }
+    }, { clearMs: 3000, busy: setQueueBusy("drain") });
   }
 
   async function requeue() {
     if (DEMO) { notifyDemoBlocked(); return; }
-    queueBusy = "requeue";
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       const res = await api.requeueSummaries();
-      llmMsg = `Requeued ${res.data.enqueued}`;
+      llmAct.msg = `Requeued ${res.data.enqueued}`;
       await refreshSmartCounts();
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      queueBusy = "";
-      setTimeout(() => (llmMsg = ""), 3000);
-    }
+    }, { clearMs: 3000, busy: setQueueBusy("requeue") });
   }
 
   async function loadLLM() {
-    llmErr = "";
-    try {
+    await llmAct.attempt(async () => {
       const res = await api.getLLMStatus();
       llm = res.data;
       syncBackendFromLLM();
       if (!pullInput && llm?.recommended?.model) {
         pullInput = llm.recommended.model;
       }
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
 
   async function switchModel(name: string) {
-    llmBusy = "switch:" + name;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       await api.setLLMModel(name);
-      llmMsg = `Now using ${name}`;
+      llmAct.msg = `Now using ${name}`;
       await loadLLM();
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      llmBusy = "";
-      setTimeout(() => (llmMsg = ""), 3000);
-    }
+    }, { clearMs: 3000, busy: setLLMBusy("switch:" + name) });
   }
 
   function askDeleteModel(name: string) {
@@ -829,19 +679,11 @@
   }
 
   async function deleteModel(name: string) {
-    llmBusy = "delete:" + name;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       await api.deleteLLMModel(name);
-      llmMsg = `Deleted ${name}`;
+      llmAct.msg = `Deleted ${name}`;
       await loadLLM();
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      llmBusy = "";
-      setTimeout(() => (llmMsg = ""), 3000);
-    }
+    }, { clearMs: 3000, busy: setLLMBusy("delete:" + name) });
   }
 
   // LLM tuning state. Edited locally; submitted via Save button.
@@ -859,14 +701,14 @@
   }
   async function saveTuning() {
     tuneBusy = true;
-    llmErr = "";
+    llmAct.err = "";
     tuneMsg = "";
     try {
       await api.setLLMOptions({ temperature: Number(tuneTemp) || 0, top_p: Number(tuneTopP) || 0, num_ctx: Number(tuneCtx) || 0 });
       tuneMsg = "Saved";
       await loadLLM();
     } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
+      llmAct.err = errMessage(e);
     } finally {
       tuneBusy = false;
       setTimeout(() => (tuneMsg = ""), 3000);
@@ -880,19 +722,11 @@
   async function pullModel() {
     const name = pullInput.trim();
     if (!name) return;
-    llmBusy = "pull:" + name;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       await api.pullLLMModel(name);
-      llmMsg = `Pulled ${name}`;
+      llmAct.msg = `Pulled ${name}`;
       await loadLLM();
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      llmBusy = "";
-      setTimeout(() => (llmMsg = ""), 4000);
-    }
+    }, { clearMs: 4000, busy: setLLMBusy("pull:" + name) });
   }
 
   function gib(bytes: number): string {
@@ -906,40 +740,35 @@
 
   // Email inbox state ------------------------------------------------
   let inbox = $state<EmailInbox | null>(null);
-  let inboxErr = $state("");
-  let inboxMsg = $state("");
-  let inboxBusy = $state(false);
+  const inboxAct = new Action();
   async function loadInbox() {
-    inboxErr = "";
-    try {
+    await inboxAct.attempt(async () => {
       const res = await api.getInbox();
       inbox = res.data ?? null;
-    } catch (e) {
-      inboxErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
   async function copyInboxAddress() {
     if (!inbox?.address) return;
     try {
       await navigator.clipboard.writeText(inbox.address);
-      inboxMsg = "Address copied to clipboard.";
-      setTimeout(() => (inboxMsg = ""), 2500);
+      inboxAct.msg = "Address copied to clipboard.";
+      setTimeout(() => (inboxAct.msg = ""), 2500);
     } catch (e) {
-      inboxErr = e instanceof Error ? e.message : String(e);
+      inboxAct.err = e instanceof Error ? e.message : String(e);
     }
   }
   async function onRotateInbox() {
-    inboxErr = "";
-    inboxBusy = true;
+    inboxAct.err = "";
+    inboxAct.busy = true;
     try {
       const res = await api.rotateInbox();
       inbox = res.data ?? inbox;
-      inboxMsg = "New address generated. Old address still works for 7 days.";
-      setTimeout(() => (inboxMsg = ""), 4000);
+      inboxAct.msg = "New address generated. Old address still works for 7 days.";
+      setTimeout(() => (inboxAct.msg = ""), 4000);
     } catch (e) {
-      inboxErr = e instanceof ApiError ? e.message : String(e);
+      inboxAct.err = errMessage(e);
     } finally {
-      inboxBusy = false;
+      inboxAct.busy = false;
     }
   }
 
@@ -958,7 +787,7 @@
       const res = await api.pushSubscriptions();
       pushSubs = res.data ?? [];
     } catch (e) {
-      pushErr = e instanceof ApiError ? e.message : String(e);
+      pushErr = errMessage(e);
     }
     pushHere = await pushSubscribedHere();
   }
@@ -1004,7 +833,7 @@
       if (pushHere && id === storedPushSubID()) await disablePush();
       await loadPushSubs();
     } catch (e) {
-      pushErr = e instanceof ApiError ? e.message : String(e);
+      pushErr = errMessage(e);
     }
   }
   async function onSendTestPush() {
@@ -1018,7 +847,7 @@
         await loadPushSubs();
       }
     } catch (e) {
-      pushErr = e instanceof ApiError ? e.message : String(e);
+      pushErr = errMessage(e);
     } finally {
       setTimeout(() => (pushMsg = ""), 3500);
     }
@@ -1038,7 +867,7 @@
       const res = await api.listPasskeys();
       passkeys = res.data ?? [];
     } catch (e) {
-      passkeyErr = e instanceof ApiError ? e.message : String(e);
+      passkeyErr = errMessage(e);
     }
   }
   // Admin-only: require user verification (PIN/biometric) at passkey sign-in.
@@ -1049,7 +878,7 @@
       const res = await api.getAdminSettings();
       passkeyRequireUV = res.data.passkey_require_uv;
     } catch (e) {
-      passkeyErr = e instanceof ApiError ? e.message : String(e);
+      passkeyErr = errMessage(e);
     }
   }
   async function savePasskeyUV(on: boolean) {
@@ -1062,7 +891,7 @@
       passkeyRequireUV = res.data.passkey_require_uv;
       passkeyMsg = "Saved";
     } catch (e) {
-      passkeyErr = e instanceof ApiError ? e.message : String(e);
+      passkeyErr = errMessage(e);
       passkeyRequireUV = !on; // roll the switch back to the server's reality
     } finally {
       passkeyUVBusy = false;
@@ -1112,7 +941,7 @@
       await api.deletePasskey(id);
       await loadPasskeys();
     } catch (e) {
-      passkeyErr = e instanceof ApiError ? e.message : String(e);
+      passkeyErr = errMessage(e);
     } finally {
       passkeyBusy = "";
     }
@@ -1140,33 +969,20 @@
   // Admin session TTL ------------------------------------------------
   let sessionTTL = $state<{ ttl_seconds: number; source: "admin" | "default" } | null>(null);
   let sessionTTLDraft = $state(86400); // 24h default
-  let sessionMsg = $state("");
-  let sessionErr = $state("");
-  let sessionBusy = $state(false);
+  const sessionAct = new Action();
   async function loadSessionTTL() {
-    sessionErr = "";
-    try {
+    await sessionAct.attempt(async () => {
       const res = await api.getSessionTTL();
       sessionTTL = res.data;
       sessionTTLDraft = res.data.ttl_seconds;
-    } catch (e) {
-      sessionErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
   async function saveSessionTTL() {
-    sessionBusy = true;
-    sessionMsg = "";
-    sessionErr = "";
-    try {
+    await sessionAct.run(async () => {
       const res = await api.setSessionTTL(sessionTTLDraft);
       sessionTTL = res.data;
-      sessionMsg = "Saved";
-    } catch (e) {
-      sessionErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      sessionBusy = false;
-      setTimeout(() => (sessionMsg = ""), 3000);
-    }
+      sessionAct.msg = "Saved";
+    }, { clearMs: 3000 });
   }
   // Presets cover the common cases; admins who want odd values can edit
   // the number input directly. Lower bound matches the server's
@@ -1225,12 +1041,9 @@
     window_hours_ceil: 168,
     update_check_enabled: true,
   });
-  let feedBusy = $state(false);
-  let feedMsg = $state("");
-  let feedErr = $state("");
+  const feedAct = new Action();
   async function loadFeedSettings() {
-    feedErr = "";
-    try {
+    await feedAct.attempt(async () => {
       const res = await api.getAdminSettings();
       feedSettings.poll_min_interval_seconds = res.data.poll_min_interval_seconds;
       feedSettings.reading_window_hours = res.data.reading_window_hours;
@@ -1238,15 +1051,10 @@
       feedSettings.window_hours_floor = res.data.window_hours_floor;
       feedSettings.window_hours_ceil = res.data.window_hours_ceil;
       feedSettings.update_check_enabled = res.data.update_check_enabled;
-    } catch (e) {
-      feedErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
   async function saveFeedSettings() {
-    feedBusy = true;
-    feedMsg = "";
-    feedErr = "";
-    try {
+    await feedAct.run(async () => {
       const res = await api.setAdminSettings({
         poll_min_interval_seconds: Number(feedSettings.poll_min_interval_seconds) || 1800,
         reading_window_hours: Number(feedSettings.reading_window_hours) || 24,
@@ -1257,23 +1065,16 @@
       feedSettings.reading_window_hours = res.data.reading_window_hours;
       feedSettings.search_window_hours = res.data.search_window_hours;
       feedSettings.update_check_enabled = res.data.update_check_enabled;
-      feedMsg = "Saved";
-    } catch (e) {
-      feedErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      feedBusy = false;
-    }
+      feedAct.msg = "Saved";
+    });
   }
   let emailLoaded = $state<import("../lib/api").AdminSettings | null>(null);
-  let emailBusy = $state(false);
-  let emailMsg = $state("");
-  let emailErr = $state("");
+  const emailAct = new Action();
   let testRecipient = $state("");
   let testBusy = $state(false);
 
   async function loadEmailSettings() {
-    emailErr = "";
-    try {
+    await emailAct.attempt(async () => {
       const res = await api.getAdminSettings();
       emailLoaded = res.data;
       emailDraft = {
@@ -1286,15 +1087,10 @@
         starttls: res.data.smtp.starttls,
         initial_backlog_hours: res.data.initial_backlog_hours,
       };
-    } catch (e) {
-      emailErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
   async function saveEmailSettings() {
-    emailBusy = true;
-    emailMsg = "";
-    emailErr = "";
-    try {
+    await emailAct.run(async () => {
       const patch: import("../lib/api").AdminSettingsPatch = {
         smtp: {
           host: emailDraft.host.trim(),
@@ -1317,90 +1113,61 @@
       emailLoaded = res.data;
       emailDraft.password = "";
       emailDraft.clear_password = false;
-      emailMsg = "Saved";
-    } catch (e) {
-      emailErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      emailBusy = false;
-      setTimeout(() => (emailMsg = ""), 3000);
-    }
+      emailAct.msg = "Saved";
+    }, { clearMs: 3000 });
   }
   async function sendTestEmail() {
-    testBusy = true;
-    emailMsg = "";
-    emailErr = "";
-    try {
+    await emailAct.run(async () => {
       const res = await api.testEmail(testRecipient.trim() || undefined);
-      emailMsg = `Test sent to ${res.data.sent_to}`;
-    } catch (e) {
-      emailErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      testBusy = false;
-      setTimeout(() => (emailMsg = ""), 4000);
-    }
+      emailAct.msg = `Test sent to ${res.data.sent_to}`;
+    }, { clearMs: 4000, busy: (on) => (testBusy = on) });
   }
 
   // Password change state.
   let oldPassword = $state("");
   let newPassword = $state("");
   let confirmPassword = $state("");
-  let pwBusy = $state(false);
-  let pwMsg = $state("");
-  let pwError = $state("");
+  const pwAct = new Action();
 
   async function changePassword() {
-    pwMsg = "";
-    pwError = "";
+    pwAct.msg = "";
+    pwAct.err = "";
     if (newPassword !== confirmPassword) {
-      pwError = "passwords do not match";
+      pwAct.err = "passwords do not match";
       return;
     }
     if (newPassword.length < 8) {
-      pwError = "new password must be at least 8 characters";
+      pwAct.err = "new password must be at least 8 characters";
       return;
     }
-    pwBusy = true;
-    try {
+    await pwAct.run(async () => {
       await api.changePassword(oldPassword, newPassword);
       // The server rotated the Fever key too; pull the new one for Mobile.
       await refreshMe();
-      pwMsg = "Password changed. Your Fever API key was rotated; update your mobile apps.";
+      pwAct.msg = "Password changed. Your Fever API key was rotated; update your mobile apps.";
       oldPassword = "";
       newPassword = "";
       confirmPassword = "";
-    } catch (e) {
-      pwError = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      pwBusy = false;
-      setTimeout(() => (pwMsg = ""), 4000);
-    }
+    }, { clearMs: 4000 });
   }
 
   // --- Profile email (self-service) ---------------------------------------
   let profileEmail = $state($user?.email ?? "");
   let profileEmailPassword = $state("");
-  let profileEmailBusy = $state(false);
-  let profileEmailMsg = $state("");
-  let profileEmailErr = $state("");
+  const profileEmailAct = new Action();
   async function saveProfileEmail() {
-    profileEmailMsg = "";
-    profileEmailErr = "";
+    profileEmailAct.msg = "";
+    profileEmailAct.err = "";
     if (!profileEmailPassword) {
-      profileEmailErr = "Enter your current password to change your email.";
+      profileEmailAct.err = "Enter your current password to change your email.";
       return;
     }
-    profileEmailBusy = true;
-    try {
+    await profileEmailAct.run(async () => {
       await api.updateEmail(profileEmail.trim(), profileEmailPassword);
       profileEmailPassword = "";
       await refreshMe();
-      profileEmailMsg = "Email saved.";
-    } catch (e) {
-      profileEmailErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      profileEmailBusy = false;
-      setTimeout(() => (profileEmailMsg = ""), 4000);
-    }
+      profileEmailAct.msg = "Email saved.";
+    }, { clearMs: 4000 });
   }
 
   // Persist theme + density to localStorage so they survive reload.
@@ -1416,29 +1183,21 @@
   }
 
   let feverRotatePassword = $state("");
-  let feverRotateBusy = $state(false);
-  let feverRotateMsg = $state("");
-  let feverRotateErr = $state("");
+  const feverRotateAct = new Action();
   async function rotateFeverKey() {
     if (DEMO) { notifyDemoBlocked(); return; }
-    feverRotateMsg = "";
-    feverRotateErr = "";
+    feverRotateAct.msg = "";
+    feverRotateAct.err = "";
     if (!feverRotatePassword) {
-      feverRotateErr = "Enter your current password to rotate the key.";
+      feverRotateAct.err = "Enter your current password to rotate the key.";
       return;
     }
-    feverRotateBusy = true;
-    try {
+    await feverRotateAct.run(async () => {
       const res = await api.rotateFeverKey(feverRotatePassword);
       feverAPIKey.set(res.data.fever_api_key);
       feverRotatePassword = "";
-      feverRotateMsg = "Key rotated. Update your mobile apps with the new key.";
-    } catch (e) {
-      feverRotateErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      feverRotateBusy = false;
-      setTimeout(() => (feverRotateMsg = ""), 4000);
-    }
+      feverRotateAct.msg = "Key rotated. Update your mobile apps with the new key.";
+    }, { clearMs: 4000 });
   }
 
   const feverURL = $derived(typeof location !== "undefined" ? `${location.origin}/fever` : "");
@@ -1456,8 +1215,7 @@
     created_at: number;
   };
   let usersList = $state<UserRow[]>([]);
-  let usersErr = $state("");
-  let usersMsg = $state("");
+  const usersAct = new Action();
   let usersBusy = $state<string>(""); // active row action key, e.g. "admin:5" or "delete:5"
   let newUsername = $state("");
   let newUserEmail = $state("");
@@ -1465,23 +1223,17 @@
   let newUserIsAdmin = $state(false);
 
   async function loadUsers() {
-    usersErr = "";
-    try {
+    await usersAct.attempt(async () => {
       const res = await api.listUsers();
       usersList = (res.data ?? []) as UserRow[];
-    } catch (e) {
-      usersErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
   async function createNewUser() {
     if (!newUsername.trim() || !newUserPassword.trim()) {
-      usersErr = "username and password required";
+      usersAct.err = "username and password required";
       return;
     }
-    usersBusy = "create";
-    usersErr = "";
-    usersMsg = "";
-    try {
+    await usersAct.run(async () => {
       await api.createUser({
         username: newUsername.trim(),
         email: newUserEmail.trim() || undefined,
@@ -1493,25 +1245,20 @@
       newUserPassword = "";
       newUserIsAdmin = false;
       await loadUsers();
-      usersMsg = "User created";
-    } catch (e) {
-      usersErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      usersBusy = "";
-      setTimeout(() => (usersMsg = ""), 3000);
-    }
+      usersAct.msg = "User created";
+    }, { clearMs: 3000, busy: (on) => (usersBusy = on ? "create" : "") });
   }
   async function toggleAdmin(u: UserRow) {
     const next = !u.is_admin;
     usersBusy = `admin:${u.id}`;
-    usersErr = "";
+    usersAct.err = "";
     try {
       await api.updateUser(u.id, { is_admin: next });
       // Optimistic local update — refresh would also fix it but this
       // makes the toggle feel instant.
       usersList = usersList.map((x) => (x.id === u.id ? { ...x, is_admin: next } : x));
     } catch (e) {
-      usersErr = e instanceof ApiError ? e.message : String(e);
+      usersAct.err = errMessage(e);
     } finally {
       usersBusy = "";
     }
@@ -1527,12 +1274,12 @@
   }
   async function deleteUserById(id: number) {
     usersBusy = `delete:${id}`;
-    usersErr = "";
+    usersAct.err = "";
     try {
       await api.deleteUser(id);
       await loadUsers();
     } catch (e) {
-      usersErr = e instanceof ApiError ? e.message : String(e);
+      usersAct.err = errMessage(e);
     } finally {
       usersBusy = "";
     }
@@ -1606,18 +1353,18 @@
               <div><div class="pref-label">Current password</div><div class="pref-hint">Required to change your email.</div></div>
               <input class="row-input" type="password" bind:value={profileEmailPassword} autocomplete="current-password" placeholder="••••••••" data-testid="profile-email-password" />
             </label>
-            {#if profileEmailErr}<p class="error" data-testid="profile-email-err">{profileEmailErr}</p>{/if}
-            {#if profileEmailMsg}<p class="ok" data-testid="profile-email-msg">{profileEmailMsg}</p>{/if}
+            {#if profileEmailAct.err}<p class="error" data-testid="profile-email-err">{profileEmailAct.err}</p>{/if}
+            {#if profileEmailAct.msg}<p class="ok" data-testid="profile-email-msg">{profileEmailAct.msg}</p>{/if}
             <div class="actions">
-              <button on:click={saveProfileEmail} disabled={profileEmailBusy} data-testid="profile-email-save">
-                {profileEmailBusy ? "Saving…" : "Save email"}
+              <button on:click={saveProfileEmail} disabled={profileEmailAct.busy} data-testid="profile-email-save">
+                {profileEmailAct.busy ? "Saving…" : "Save email"}
               </button>
             </div>
           </div>
           <div class="card">
             <div class="card-head"><h4>Change password</h4></div>
-            {#if pwError}<p class="error" data-testid="pw-error">{pwError}</p>{/if}
-            {#if pwMsg}<p class="ok" data-testid="pw-msg">{pwMsg}</p>{/if}
+            {#if pwAct.err}<p class="error" data-testid="pw-error">{pwAct.err}</p>{/if}
+            {#if pwAct.msg}<p class="ok" data-testid="pw-msg">{pwAct.msg}</p>{/if}
             <label class="pref-row">
               <div><div class="pref-label">Current password</div></div>
               <input class="row-input" type="password" bind:value={oldPassword} autocomplete="current-password" data-testid="pw-old" />
@@ -1631,8 +1378,8 @@
               <input class="row-input" type="password" bind:value={confirmPassword} autocomplete="new-password" />
             </label>
             <div class="actions">
-              <button on:click={changePassword} disabled={pwBusy || !oldPassword || !newPassword} data-testid="pw-submit">
-                {pwBusy ? "Saving…" : "Change password"}
+              <button on:click={changePassword} disabled={pwAct.busy || !oldPassword || !newPassword} data-testid="pw-submit">
+                {pwAct.busy ? "Saving…" : "Change password"}
               </button>
             </div>
           </div>
@@ -1742,12 +1489,12 @@
                 </div>
                 <code class="mono-addr" data-testid="inbox-address">{inbox.address}</code>
               </div>
-              {#if inboxErr}<p class="error" data-testid="inbox-err">{inboxErr}</p>{/if}
-              {#if inboxMsg}<p class="ok" data-testid="inbox-msg">{inboxMsg}</p>{/if}
+              {#if inboxAct.err}<p class="error" data-testid="inbox-err">{inboxAct.err}</p>{/if}
+              {#if inboxAct.msg}<p class="ok" data-testid="inbox-msg">{inboxAct.msg}</p>{/if}
               <div class="actions">
                 <button on:click={copyInboxAddress} data-testid="inbox-copy">Copy address</button>
-                <button class="ghost" on:click={onRotateInbox} disabled={inboxBusy} data-testid="inbox-rotate">
-                  {inboxBusy ? "Rotating…" : "Rotate address"}
+                <button class="ghost" on:click={onRotateInbox} disabled={inboxAct.busy} data-testid="inbox-rotate">
+                  {inboxAct.busy ? "Rotating…" : "Rotate address"}
                 </button>
               </div>
             </div>
@@ -1928,15 +1675,15 @@
           </div>
           <div class="card">
             <div class="card-head"><h4>Rotate API key</h4></div>
-            {#if feverRotateErr}<p class="error" data-testid="fever-rotate-error">{feverRotateErr}</p>{/if}
-            {#if feverRotateMsg}<p class="ok" data-testid="fever-rotate-msg">{feverRotateMsg}</p>{/if}
+            {#if feverRotateAct.err}<p class="error" data-testid="fever-rotate-error">{feverRotateAct.err}</p>{/if}
+            {#if feverRotateAct.msg}<p class="ok" data-testid="fever-rotate-msg">{feverRotateAct.msg}</p>{/if}
             <label class="pref-row">
               <div><div class="pref-label">Current password</div><div class="pref-hint">The old key stops working immediately.</div></div>
               <input class="row-input" type="password" bind:value={feverRotatePassword} autocomplete="current-password" data-testid="fever-rotate-password" />
             </label>
             <div class="actions">
-              <button on:click={rotateFeverKey} disabled={feverRotateBusy || !feverRotatePassword} data-testid="fever-rotate">
-                {feverRotateBusy ? "Rotating…" : "Rotate key"}
+              <button on:click={rotateFeverKey} disabled={feverRotateAct.busy || !feverRotatePassword} data-testid="fever-rotate">
+                {feverRotateAct.busy ? "Rotating…" : "Rotate key"}
               </button>
             </div>
           </div>
@@ -1959,7 +1706,7 @@
 
         {#if section === "stats"}
           <p class="hint">Your activity over the last 30 days.</p>
-          {#if statsErr}<p class="error">{statsErr}</p>{/if}
+          {#if statsAct.err}<p class="error">{statsAct.err}</p>{/if}
           {#if !statsData}
             <p class="muted">Loading…</p>
           {:else}
@@ -2008,8 +1755,8 @@
 
         {#if section === "digest"}
           <p class="hint">One email a day with the articles in your chosen view. Requires server SMTP.</p>
-          {#if digestErr}<p class="error" data-testid="digest-err">{digestErr}</p>{/if}
-          {#if digestMsg}<p class="ok" data-testid="digest-msg">{digestMsg}</p>{/if}
+          {#if digestAct.err}<p class="error" data-testid="digest-err">{digestAct.err}</p>{/if}
+          {#if digestAct.msg}<p class="ok" data-testid="digest-msg">{digestAct.msg}</p>{/if}
           {#if !digest}
             <p class="muted">Loading…</p>
           {:else}
@@ -2060,8 +1807,8 @@
               </label>
 
               <div class="actions">
-                <button on:click={saveDigest} disabled={digestBusy} data-testid="digest-save">
-                  {digestBusy ? "Saving…" : "Save"}
+                <button on:click={saveDigest} disabled={digestAct.busy} data-testid="digest-save">
+                  {digestAct.busy ? "Saving…" : "Save"}
                 </button>
               </div>
             </div>
@@ -2079,26 +1826,26 @@
               <h4>Tiny Tiny RSS</h4>
               <p>Migrate subscriptions, folders, and starred &amp; archived articles from a running instance — or upload an export file.</p>
             </div>
-            {#if importErr}<p class="error" data-testid="import-error">{importErr}</p>{/if}
-            {#if importMsg}<p class="ok" data-testid="import-msg">{importMsg}</p>{/if}
+            {#if importAct.err}<p class="error" data-testid="import-error">{importAct.err}</p>{/if}
+            {#if importAct.msg}<p class="ok" data-testid="import-msg">{importAct.msg}</p>{/if}
             <label><span>TT-RSS URL</span>
-              <input type="text" bind:value={ttUrl} placeholder="rss.example.com/tt-rss" disabled={importBusy} data-testid="ttrss-url" />
+              <input type="text" bind:value={ttUrl} placeholder="rss.example.com/tt-rss" disabled={importAct.busy} data-testid="ttrss-url" />
             </label>
             <label><span>Username</span>
-              <input type="text" bind:value={ttUser} disabled={importBusy} data-testid="ttrss-user" />
+              <input type="text" bind:value={ttUser} disabled={importAct.busy} data-testid="ttrss-user" />
             </label>
             <label><span>Password</span>
-              <input type="password" bind:value={ttPass} disabled={importBusy} data-testid="ttrss-pass" />
+              <input type="password" bind:value={ttPass} disabled={importAct.busy} data-testid="ttrss-pass" />
             </label>
             <div class="import-checks">
-              <label class="inline"><input type="checkbox" bind:checked={ttFeeds} disabled={importBusy} data-testid="ttrss-feeds" /> Subscriptions &amp; folders</label>
-              <label class="inline"><input type="checkbox" bind:checked={ttStarred} disabled={importBusy} /> Starred</label>
-              <label class="inline"><input type="checkbox" bind:checked={ttArchived} disabled={importBusy} /> Archived</label>
+              <label class="inline"><input type="checkbox" bind:checked={ttFeeds} disabled={importAct.busy} data-testid="ttrss-feeds" /> Subscriptions &amp; folders</label>
+              <label class="inline"><input type="checkbox" bind:checked={ttStarred} disabled={importAct.busy} /> Starred</label>
+              <label class="inline"><input type="checkbox" bind:checked={ttArchived} disabled={importAct.busy} /> Archived</label>
             </div>
             <p class="import-note">Feeds you’re already subscribed to are skipped, so it’s safe to run more than once. Enable “API access” in your TT-RSS Preferences first. If TT-RSS lives under a subpath (e.g. <code>/tt-rss</code>), include it — we append <code>/api/</code>. Credentials are used only for this import and never stored.</p>
             <div class="actions">
-              <button on:click={ttrssLivePull} disabled={importBusy} data-testid="ttrss-start">{importBusy ? "Importing…" : "Start migration"}</button>
-              <button class="ghost" on:click={() => { if (DEMO) { notifyDemoBlocked(); return; } ttrssFileInput?.click(); }} disabled={importBusy} data-testid="ttrss-file-pick">Upload export file…</button>
+              <button on:click={ttrssLivePull} disabled={importAct.busy} data-testid="ttrss-start">{importAct.busy ? "Importing…" : "Start migration"}</button>
+              <button class="ghost" on:click={() => { if (DEMO) { notifyDemoBlocked(); return; } ttrssFileInput?.click(); }} disabled={importAct.busy} data-testid="ttrss-file-pick">Upload export file…</button>
             </div>
           </div>
 
@@ -2107,19 +1854,19 @@
               <h4>OPML subscriptions</h4>
               <p>Import or export your feed list in the universal OPML format.</p>
             </div>
-            {#if opmlErr}<p class="error" data-testid="opml-error">{opmlErr}</p>{/if}
-            {#if opmlMsg}<p class="ok" data-testid="opml-msg">{opmlMsg}</p>{/if}
+            {#if opmlAct.err}<p class="error" data-testid="opml-error">{opmlAct.err}</p>{/if}
+            {#if opmlAct.msg}<p class="ok" data-testid="opml-msg">{opmlAct.msg}</p>{/if}
             <div class="actions" style="justify-content:flex-start">
-              <button on:click={() => { if (DEMO) { notifyDemoBlocked(); return; } opmlFileInput?.click(); }} disabled={opmlBusy} data-testid="open-opml-import">{opmlBusy ? "Importing…" : "Import OPML…"}</button>
-              <button class="ghost" on:click={exportOPML} disabled={opmlBusy} data-testid="export-opml">Export OPML</button>
+              <button on:click={() => { if (DEMO) { notifyDemoBlocked(); return; } opmlFileInput?.click(); }} disabled={opmlAct.busy} data-testid="open-opml-import">{opmlAct.busy ? "Importing…" : "Import OPML…"}</button>
+              <button class="ghost" on:click={exportOPML} disabled={opmlAct.busy} data-testid="export-opml">Export OPML</button>
             </div>
           </div>
         {/if}
 
         {#if section === "starter"}
           <p class="hint">Curated bundles of feeds. Add a pack to create its folder and subscribe in one click — already-subscribed feeds are skipped.</p>
-          {#if starterErr}<p class="error">{starterErr}</p>{/if}
-          {#if starterMsg}<p class="ok" data-testid="starter-msg">{starterMsg}</p>{/if}
+          {#if starterAct.err}<p class="error">{starterAct.err}</p>{/if}
+          {#if starterAct.msg}<p class="ok" data-testid="starter-msg">{starterAct.msg}</p>{/if}
           <div class="card"><div class="pack-list">
             {#each starterPacks as p (p.slug)}
               {@const installed = packInstalled(p)}
@@ -2159,8 +1906,8 @@
 
         {#if section === "llm" && $user?.is_admin}
           <p class="hint">Switch models or pull new ones from Ollama. The recommendation matches your host.</p>
-          {#if llmErr}<p class="error" data-testid="llm-error">{llmErr}</p>{/if}
-          {#if llmMsg}<p class="ok" data-testid="llm-msg">{llmMsg}</p>{/if}
+          {#if llmAct.err}<p class="error" data-testid="llm-error">{llmAct.err}</p>{/if}
+          {#if llmAct.msg}<p class="ok" data-testid="llm-msg">{llmAct.msg}</p>{/if}
 
           <div class="card">
             <div class="card-head"><h4>Summaries</h4></div>
@@ -2454,8 +2201,8 @@
 
         {#if section === "branding" && $user?.is_admin}
           <p class="hint">Customize the name, tab title, and favicon for everyone on this server. Leave a field blank to restore the default.</p>
-          {#if brandingErr}<p class="error">{brandingErr}</p>{/if}
-          {#if brandingMsg}<p class="ok" data-testid="branding-msg">{brandingMsg}</p>{/if}
+          {#if brandingAct.err}<p class="error">{brandingAct.err}</p>{/if}
+          {#if brandingAct.msg}<p class="ok" data-testid="branding-msg">{brandingAct.msg}</p>{/if}
           <div class="callout">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
             <div>Admin-only. Applies to every account on this server.</div>
@@ -2483,9 +2230,9 @@
               <input class="row-input" type="text" bind:value={brandingDraft.favicon_url} placeholder="/icon.svg" data-testid="branding-favicon" />
             </label>
             <div class="actions">
-              <button class="ghost" on:click={resetBranding} disabled={brandingBusy}>Reset to defaults</button>
-              <button on:click={saveBranding} disabled={brandingBusy} data-testid="branding-save">
-                {brandingBusy ? "Saving…" : "Save"}
+              <button class="ghost" on:click={resetBranding} disabled={brandingAct.busy}>Reset to defaults</button>
+              <button on:click={saveBranding} disabled={brandingAct.busy} data-testid="branding-save">
+                {brandingAct.busy ? "Saving…" : "Save"}
               </button>
             </div>
           </div>
@@ -2493,8 +2240,8 @@
 
         {#if section === "database" && $user?.is_admin}
           <p class="hint">Backups, retention, and OPML export schedules. Articles auto-prune after one week.</p>
-          {#if dbErr}<p class="error">{dbErr}</p>{/if}
-          {#if dbMsg}<p class="ok" data-testid="db-msg">{dbMsg}</p>{/if}
+          {#if dbAct.err}<p class="error">{dbAct.err}</p>{/if}
+          {#if dbAct.msg}<p class="ok" data-testid="db-msg">{dbAct.msg}</p>{/if}
           {#if !dbState}
             <p class="muted">Loading…</p>
           {:else}
@@ -2548,8 +2295,8 @@
                   {dbBusy === "backup" ? "Backing up…" : "Back up now"}
                 </button>
               </div>
-              {#if backupErr}<p class="error" data-testid="db-backup-err">{backupErr}</p>{/if}
-              {#if backupMsg}<p class="ok" data-testid="db-backup-msg">{backupMsg}</p>{/if}
+              {#if backupAct.err}<p class="error" data-testid="db-backup-err">{backupAct.err}</p>{/if}
+              {#if backupAct.msg}<p class="ok" data-testid="db-backup-msg">{backupAct.msg}</p>{/if}
               {#if (dbState.backups?.length ?? 0) > 0}
                 <ul class="list">
                   {#each (dbState.backups ?? []).slice(0, 8) as b (b.path)}
@@ -2632,8 +2379,8 @@
                   {dbBusy === "opml-export" ? "Exporting…" : "Export now"}
                 </button>
               </div>
-              {#if opmlExportErr}<p class="error" data-testid="opml-export-err">{opmlExportErr}</p>{/if}
-              {#if opmlExportMsg}<p class="ok" data-testid="opml-export-msg">{opmlExportMsg}</p>{/if}
+              {#if opmlExportAct.err}<p class="error" data-testid="opml-export-err">{opmlExportAct.err}</p>{/if}
+              {#if opmlExportAct.msg}<p class="ok" data-testid="opml-export-msg">{opmlExportAct.msg}</p>{/if}
               {#if (dbState.exports?.length ?? 0) > 0}
                 <ul class="list">
                   {#each (dbState.exports ?? []).slice(0, 8) as e (e.path)}
@@ -2654,8 +2401,8 @@
 
         {#if section === "users" && $user?.is_admin}
           <p class="hint">Everyone with an account on this server.</p>
-          {#if usersErr}<p class="error" data-testid="users-error">{usersErr}</p>{/if}
-          {#if usersMsg}<p class="ok" data-testid="users-msg">{usersMsg}</p>{/if}
+          {#if usersAct.err}<p class="error" data-testid="users-error">{usersAct.err}</p>{/if}
+          {#if usersAct.msg}<p class="ok" data-testid="users-msg">{usersAct.msg}</p>{/if}
           <div class="callout">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
             <div>Admin-only.</div>
@@ -2749,8 +2496,8 @@
             forward while you're active, up to 30 days from sign-in before re-authentication is
             required. Applies to newly-issued and renewed sessions. Range: 5 minutes to 90 days.
           </p>
-          {#if sessionErr}<p class="error" data-testid="session-error">{sessionErr}</p>{/if}
-          {#if sessionMsg}<p class="ok" data-testid="session-msg">{sessionMsg}</p>{/if}
+          {#if sessionAct.err}<p class="error" data-testid="session-error">{sessionAct.err}</p>{/if}
+          {#if sessionAct.msg}<p class="ok" data-testid="session-msg">{sessionAct.msg}</p>{/if}
           <div class="callout">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
             <div>
@@ -2788,8 +2535,8 @@
               />
             </label>
             <div class="actions">
-              <button on:click={saveSessionTTL} disabled={sessionBusy} data-testid="session-save">
-                {sessionBusy ? "Saving…" : "Save"}
+              <button on:click={saveSessionTTL} disabled={sessionAct.busy} data-testid="session-save">
+                {sessionAct.busy ? "Saving…" : "Save"}
               </button>
             </div>
           </div>
@@ -2855,11 +2602,11 @@
                 </span>
               </label>
             {/if}
-            {#if emailMsg}<p class="ok" data-testid="email-msg">{emailMsg}</p>{/if}
-            {#if emailErr}<p class="error" data-testid="email-err">{emailErr}</p>{/if}
+            {#if emailAct.msg}<p class="ok" data-testid="email-msg">{emailAct.msg}</p>{/if}
+            {#if emailAct.err}<p class="error" data-testid="email-err">{emailAct.err}</p>{/if}
             <div class="actions">
-              <button on:click={saveEmailSettings} disabled={emailBusy} data-testid="email-save">
-                {emailBusy ? "Saving…" : "Save"}
+              <button on:click={saveEmailSettings} disabled={emailAct.busy} data-testid="email-save">
+                {emailAct.busy ? "Saving…" : "Save"}
               </button>
             </div>
           </div>
@@ -2893,8 +2640,8 @@
               <input class="row-input num" type="number" min="0" max="8760" bind:value={emailDraft.initial_backlog_hours} data-testid="backlog-hours" />
             </label>
             <div class="actions">
-              <button on:click={saveEmailSettings} disabled={emailBusy} data-testid="backlog-save">
-                {emailBusy ? "Saving…" : "Save"}
+              <button on:click={saveEmailSettings} disabled={emailAct.busy} data-testid="backlog-save">
+                {emailAct.busy ? "Saving…" : "Save"}
               </button>
             </div>
           </div>
@@ -2902,8 +2649,8 @@
 
         {#if section === "feeds"}
           <p class="hint">How often Ember checks for new articles and how far back the reading &amp; search views reach.</p>
-          {#if feedErr}<p class="error" data-testid="feeds-error">{feedErr}</p>{/if}
-          {#if feedMsg}<p class="ok" data-testid="feeds-msg">{feedMsg}</p>{/if}
+          {#if feedAct.err}<p class="error" data-testid="feeds-error">{feedAct.err}</p>{/if}
+          {#if feedAct.msg}<p class="ok" data-testid="feeds-msg">{feedAct.msg}</p>{/if}
           <div class="callout">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
             <div>Admin-only. Applies to every account on this server.</div>
@@ -2958,11 +2705,11 @@
                 <span class="track" aria-hidden="true"></span>
               </span>
             </label>
-            {#if feedMsg}<p class="ok" data-testid="feed-settings-msg">{feedMsg}</p>{/if}
-            {#if feedErr}<p class="error" data-testid="feed-settings-err">{feedErr}</p>{/if}
+            {#if feedAct.msg}<p class="ok" data-testid="feed-settings-msg">{feedAct.msg}</p>{/if}
+            {#if feedAct.err}<p class="error" data-testid="feed-settings-err">{feedAct.err}</p>{/if}
             <div class="actions">
-              <button on:click={saveFeedSettings} disabled={feedBusy} data-testid="poll-interval-save">
-                {feedBusy ? "Saving…" : "Save"}
+              <button on:click={saveFeedSettings} disabled={feedAct.busy} data-testid="poll-interval-save">
+                {feedAct.busy ? "Saving…" : "Save"}
               </button>
             </div>
           </div>
