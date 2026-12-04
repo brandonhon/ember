@@ -195,14 +195,10 @@ func (d *Dependencies) handleSetAdminSettings(w http.ResponseWriter, r *http.Req
 		!checkIntBounds(w, "search_window_hours", *req.SearchWindowHours, store.WindowHoursFloor, store.WindowHoursCeil) {
 		return
 	}
-	if req.SummaryGraceSeconds != nil {
-		n := *req.SummaryGraceSeconds
-		if n < store.SummaryGraceSecondsFloor || n > store.SummaryGraceSecondsCeil {
-			writeError(w, http.StatusBadRequest, "bad_request",
-				"summary_grace_seconds must be between "+strconv.Itoa(store.SummaryGraceSecondsFloor)+
-					" and "+strconv.Itoa(store.SummaryGraceSecondsCeil))
-			return
-		}
+	if req.SummaryGraceSeconds != nil &&
+		!checkIntBounds(w, "summary_grace_seconds", *req.SummaryGraceSeconds,
+			store.SummaryGraceSecondsFloor, store.SummaryGraceSecondsCeil) {
+		return
 	}
 	if req.SummaryTimeoutSeconds != nil &&
 		!checkIntBounds(w, "summary_timeout_seconds", *req.SummaryTimeoutSeconds,
@@ -214,6 +210,14 @@ func (d *Dependencies) handleSetAdminSettings(w http.ResponseWriter, r *http.Req
 		return
 	}
 	ctx := r.Context()
+	// stored reports whether a setting write succeeded, answering 500 if not.
+	stored := func(err error) bool {
+		if err != nil {
+			internalError(w, "internal", err)
+			return false
+		}
+		return true
+	}
 	if req.SMTP != nil {
 		u := store.SMTPUpdate{
 			Host:          req.SMTP.Host,
@@ -224,66 +228,41 @@ func (d *Dependencies) handleSetAdminSettings(w http.ResponseWriter, r *http.Req
 			From:          req.SMTP.From,
 			StartTLS:      req.SMTP.StartTLS,
 		}
-		if err := d.Store.PutSMTPSettings(ctx, u); err != nil {
-			internalError(w, "internal", err)
+		if !stored(d.Store.PutSMTPSettings(ctx, u)) {
 			return
 		}
 	}
-	if req.InitialBacklogHours != nil {
-		if err := d.Store.PutBacklogHours(ctx, *req.InitialBacklogHours); err != nil {
-			internalError(w, "internal", err)
-			return
-		}
+	if req.InitialBacklogHours != nil && !stored(d.Store.PutBacklogHours(ctx, *req.InitialBacklogHours)) {
+		return
 	}
-	if req.PollMinIntervalSeconds != nil {
-		if err := d.Store.PutPollMinInterval(ctx, time.Duration(*req.PollMinIntervalSeconds)*time.Second); err != nil {
-			internalError(w, "internal", err)
-			return
-		}
+	if req.PollMinIntervalSeconds != nil &&
+		!stored(d.Store.PutPollMinInterval(ctx, time.Duration(*req.PollMinIntervalSeconds)*time.Second)) {
+		return
 	}
-	if req.ReadingWindowHours != nil {
-		if err := d.Store.PutReadingWindowHours(ctx, *req.ReadingWindowHours); err != nil {
-			internalError(w, "internal", err)
-			return
-		}
+	if req.ReadingWindowHours != nil && !stored(d.Store.PutReadingWindowHours(ctx, *req.ReadingWindowHours)) {
+		return
 	}
-	if req.SearchWindowHours != nil {
-		if err := d.Store.PutSearchWindowHours(ctx, *req.SearchWindowHours); err != nil {
-			internalError(w, "internal", err)
-			return
-		}
+	if req.SearchWindowHours != nil && !stored(d.Store.PutSearchWindowHours(ctx, *req.SearchWindowHours)) {
+		return
 	}
-	if req.UpdateCheckEnabled != nil {
-		if err := d.Store.PutUpdateCheckEnabled(ctx, *req.UpdateCheckEnabled); err != nil {
-			internalError(w, "internal", err)
-			return
-		}
+	if req.UpdateCheckEnabled != nil && !stored(d.Store.PutUpdateCheckEnabled(ctx, *req.UpdateCheckEnabled)) {
+		return
 	}
-	if req.PasskeyRequireUV != nil {
-		if err := d.Store.PutPasskeyRequireUV(ctx, *req.PasskeyRequireUV); err != nil {
-			internalError(w, "internal", err)
-			return
-		}
+	if req.PasskeyRequireUV != nil && !stored(d.Store.PutPasskeyRequireUV(ctx, *req.PasskeyRequireUV)) {
+		return
 	}
-	if req.SummaryGraceSeconds != nil {
-		if err := d.Store.PutSummaryGraceSeconds(ctx, *req.SummaryGraceSeconds); err != nil {
-			internalError(w, "internal", err)
-			return
-		}
+	if req.SummaryGraceSeconds != nil && !stored(d.Store.PutSummaryGraceSeconds(ctx, *req.SummaryGraceSeconds)) {
+		return
 	}
-	if req.SummaryTimeoutSeconds != nil {
-		if err := d.Store.PutSummaryTimeoutSeconds(ctx, *req.SummaryTimeoutSeconds); err != nil {
-			internalError(w, "internal", err)
-			return
-		}
+	if req.SummaryTimeoutSeconds != nil && !stored(d.Store.PutSummaryTimeoutSeconds(ctx, *req.SummaryTimeoutSeconds)) {
+		return
 	}
 	if req.SummarizeMode != nil {
 		// Read the current mode before overwriting it: the backfill below is
 		// owed to a real change, and a no-op save (already 'all', saving
 		// 'all') must not re-queue the world.
 		prior := d.globalSummarizeMode(ctx)
-		if err := d.Store.PutSummarizeMode(ctx, *req.SummarizeMode); err != nil {
-			internalError(w, "internal", err)
+		if !stored(d.Store.PutSummarizeMode(ctx, *req.SummarizeMode)) {
 			return
 		}
 		if *req.SummarizeMode == store.ModeAll && prior != store.ModeAll {
@@ -303,8 +282,7 @@ func (d *Dependencies) handleSetAdminSettings(w http.ResponseWriter, r *http.Req
 		}
 	}
 	if req.SummariesEnabled != nil {
-		if err := d.Store.PutSummariesEnabled(ctx, *req.SummariesEnabled); err != nil {
-			internalError(w, "internal", err)
+		if !stored(d.Store.PutSummariesEnabled(ctx, *req.SummariesEnabled)) {
 			return
 		}
 		if *req.SummariesEnabled {
