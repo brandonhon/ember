@@ -15,6 +15,7 @@ import {
   selectedArticleId,
   setRead,
   smartCounts,
+  toggleLater,
   toggleStar,
   totalUnread,
   unreadWindowSeconds,
@@ -315,6 +316,40 @@ describe("toggleStar", () => {
     fetchMock.mockResolvedValueOnce(envelope({ ok: true }));
     await toggleStar(42, true);
     expect(get(articles).items[0].is_starred).toBe(true);
+  });
+
+  // A count fetch issued BEFORE the toggle reflects the pre-toggle server
+  // state; letting it land afterwards reverts the optimistic badge bump.
+  const zeroCounts = () =>
+    envelope({ fresh: 0, starred: 0, later: 0, shared: 0, pending_summary: 0, unread: 0, unread_by_category: {} });
+  it.each([
+    ["starred", toggleStar] as const,
+    ["later", toggleLater] as const,
+  ])("a count fetch in flight before the toggle cannot revert the %s badge", async (key, toggle) => {
+    vi.useFakeTimers();
+    try {
+      smartCounts.set({ fresh: 0, starred: 0, later: 0, shared: 0, pending_summary: 0, unread: 0, unread_by_category: {} });
+      articles.set({ items: [article({ id: 42 })], loading: false, hasMore: false });
+      let resolveStale!: (r: Response) => void;
+      fetchMock
+        .mockReturnValueOnce(new Promise<Response>((r) => (resolveStale = r)))
+        .mockResolvedValueOnce(envelope({ ok: true }));
+      const pCounts = refreshSmartCounts();
+      await toggle(42, true);
+      expect(get(smartCounts)[key]).toBe(1);
+      resolveStale(zeroCounts());
+      await pCounts;
+      expect(get(smartCounts)[key]).toBe(1);
+      // ...and the authoritative counts are re-pulled afterwards.
+      fetchMock.mockImplementation(() =>
+        Promise.resolve(envelope({ fresh: 0, starred: 1, later: 1, shared: 0, pending_summary: 0, unread: 0, unread_by_category: {} })),
+      );
+      await vi.advanceTimersByTimeAsync(1000);
+      const countFetches = fetchMock.mock.calls.filter(([u]) => String(u).includes("/api/me/smart-counts"));
+      expect(countFetches.length).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

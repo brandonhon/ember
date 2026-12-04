@@ -675,6 +675,9 @@ export async function toggleStar(id: number, value: boolean): Promise<void> {
     items: s.items.map((a) => (a.id === id ? { ...a, is_starred: value } : a)),
   }));
   if (delta !== 0) {
+    // Drop any count fetch issued before this toggle: it predates the change
+    // and would revert the optimistic bump. The reconcile below re-pulls.
+    smartCountsSeq++;
     smartCounts.update((c) => ({ ...c, starred: Math.max(0, c.starred + delta) }));
   }
   try {
@@ -690,6 +693,7 @@ export async function toggleStar(id: number, value: boolean): Promise<void> {
     }
     throw err;
   }
+  scheduleCountReconcile(false);
 }
 
 export async function toggleLater(id: number, value: boolean): Promise<void> {
@@ -700,6 +704,9 @@ export async function toggleLater(id: number, value: boolean): Promise<void> {
     items: s.items.map((a) => (a.id === id ? { ...a, is_later: value } : a)),
   }));
   if (delta !== 0) {
+    // Drop any count fetch issued before this toggle: it predates the change
+    // and would revert the optimistic bump. The reconcile below re-pulls.
+    smartCountsSeq++;
     smartCounts.update((c) => ({ ...c, later: Math.max(0, c.later + delta) }));
   }
   try {
@@ -714,4 +721,5 @@ export async function toggleLater(id: number, value: boolean): Promise<void> {
     }
     throw err;
   }
+  scheduleCountReconcile(false);
 }
