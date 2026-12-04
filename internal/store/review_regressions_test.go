@@ -191,3 +191,41 @@ func TestUserStatsSnapshot_UsesStoreClock(t *testing.T) {
 		t.Errorf("ArticlesReadToday = %d, want 1", st.ArticlesReadToday)
 	}
 }
+
+// Equal bm25 ranks need a stable tiebreak or OFFSET paging can repeat or skip
+// rows. Ties break newest-id first, matching the list views.
+func TestSearch_TiesBreakByID(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	userID, feedID := seedUserAndFeed(t, s, "alice")
+	var ids []int64
+	for _, g := range []string{"g1", "g2", "g3", "g4"} {
+		a, _, err := s.UpsertArticle(ctx, models.Article{
+			FeedID: feedID, GUID: g, Title: "Identical tie headline", ContentText: "same body",
+			ContentHash: g, PublishedAt: 1000,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, a.ID)
+	}
+	var got []int64
+	for off := 0; off < 4; off += 2 {
+		hits, err := s.Search(ctx, userID, "identical", 2, 0, off)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range hits {
+			got = append(got, h.ID)
+		}
+	}
+	want := []int64{ids[3], ids[2], ids[1], ids[0]}
+	if len(got) != len(want) {
+		t.Fatalf("paged ids = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("paged ids = %v, want %v", got, want)
+		}
+	}
+}

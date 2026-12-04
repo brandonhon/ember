@@ -45,7 +45,7 @@ func (s *Store) Search(ctx context.Context, userID int64, query string, limit in
 		LEFT JOIN article_state st ON st.article_id = a.id AND st.user_id = ?
 		WHERE articles_fts MATCH ?
 		  AND IFNULL(a.published_at,0) >= ?
-		ORDER BY rank
+		ORDER BY rank, a.id DESC
 		LIMIT ? OFFSET ?`, userID, userID, query, publishedAfter, limit, offset)
 	if err != nil {
 		// A malformed MATCH expression (unbalanced quote, bare operator, bad
