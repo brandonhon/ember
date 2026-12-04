@@ -47,5 +47,13 @@ export default defineConfig({
     environment: "jsdom",
     include: ["src/**/*.{test,spec}.{ts,svelte}"],
     setupFiles: ["./src/test-setup.ts"],
+    // Report-only: no thresholds, so coverage never fails CI.
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.{ts,svelte}"],
+      exclude: ["src/**/*.{test,spec}.ts", "src/test-setup.ts", "src/demo/**", "src/main.ts", "src/lib/types.ts"],
+      reporter: ["text", "html"],
+      reportsDirectory: "coverage",
+    },
   },
 });
