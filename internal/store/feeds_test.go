@@ -339,62 +339,57 @@ func TestUnsubscribe_KeepsSharedArticleForRecipient(t *testing.T) {
 	}
 }
 
-// Every kind of reference that the retention prune protects (plus user tags)
-// must keep a subscriber-less feed, and so its articles, alive; once the
-// reference is gone the sweep deletes the feed.
-func TestUnsubscribe_KeepsFeedWhileArticleReferenced(t *testing.T) {
+// A share keeps a subscriber-less feed (and so the recipient's view of the
+// article) until the share goes away; the sweep then collects the feed.
+func TestUnsubscribe_KeepsFeedWhileArticleShared(t *testing.T) {
+	s := NewTest(t)
+	ctx := context.Background()
+	u, _ := s.CreateUser(ctx, models.User{Username: "u", PasswordHash: "h"})
+	r, _ := s.CreateUser(ctx, models.User{Username: "r", PasswordHash: "h"})
+	f, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://x.test/feed", Title: "X"})
+	sub, _ := s.Subscribe(ctx, models.Subscription{UserID: u.ID, FeedID: f.ID})
+	art, _, _ := s.UpsertArticle(ctx, mkArticle(f.ID, "g1", "T", "h1", 1000))
+	if _, err := s.CreateShare(ctx, models.Share{ArticleID: art.ID, FromUser: u.ID, ToUser: r.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Unsubscribe(ctx, u.ID, sub.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SweepOrphanFeeds(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetArticle(ctx, art.ID); err != nil {
+		t.Fatalf("shared article was deleted with its feed: %v", err)
+	}
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM shares WHERE article_id = ?`, art.ID); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.SweepOrphanFeeds(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetFeed(ctx, f.ID); !errors.Is(err, ErrNotFound) || n != 1 {
+		t.Errorf("unshared subscriber-less feed should be swept: n=%d err=%v", n, err)
+	}
+}
+
+// A former subscriber's own references can no longer be seen once the
+// subscription is gone, so they must not pin the feed in the database.
+func TestUnsubscribe_OwnReferencesDoNotKeepFeed(t *testing.T) {
 	type refFn func(s *Store, ctx context.Context, userID, articleID int64) error
-	// Clearing star/later goes through SQL: SetStarred/SetLater only write
-	// state for articles the user is subscribed to or was shared, and the
-	// subscription is gone by the time the reference is dropped.
-	exec := func(q string) refFn {
-		return func(s *Store, ctx context.Context, u, a int64) error {
-			_, err := s.DB.ExecContext(ctx, q, a)
-			return err
-		}
-	}
-	cases := map[string]struct{ ref, unref refFn }{
-		"star": {
-			ref:   func(s *Store, ctx context.Context, u, a int64) error { return s.SetStarred(ctx, u, a, true) },
-			unref: exec(`UPDATE article_state SET is_starred = 0 WHERE article_id = ?`),
-		},
-		"later": {
-			ref:   func(s *Store, ctx context.Context, u, a int64) error { return s.SetLater(ctx, u, a, true) },
-			unref: exec(`UPDATE article_state SET is_later = 0 WHERE article_id = ?`),
-		},
-		"share": {
-			ref: func(s *Store, ctx context.Context, u, a int64) error {
-				r, err := s.CreateUser(ctx, models.User{Username: "r", PasswordHash: "h"})
-				if err != nil {
-					return err
-				}
-				_, err = s.CreateShare(ctx, models.Share{ArticleID: a, FromUser: u, ToUser: r.ID})
+	cases := map[string]refFn{
+		"star":  func(s *Store, ctx context.Context, u, a int64) error { return s.SetStarred(ctx, u, a, true) },
+		"later": func(s *Store, ctx context.Context, u, a int64) error { return s.SetLater(ctx, u, a, true) },
+		"tag":   func(s *Store, ctx context.Context, u, a int64) error { return s.AddArticleTag(ctx, u, a, "keep") },
+		"board": func(s *Store, ctx context.Context, u, a int64) error {
+			b, err := s.CreateBoard(ctx, models.Board{UserID: u, Name: "b"})
+			if err != nil {
 				return err
-			},
-			unref: exec(`DELETE FROM shares WHERE article_id = ?`),
-		},
-		"tag": {
-			ref:   func(s *Store, ctx context.Context, u, a int64) error { return s.AddArticleTag(ctx, u, a, "keep") },
-			unref: func(s *Store, ctx context.Context, u, a int64) error { return s.RemoveArticleTag(ctx, u, a, "keep") },
-		},
-		"board": {
-			ref: func(s *Store, ctx context.Context, u, a int64) error {
-				b, err := s.CreateBoard(ctx, models.Board{UserID: u, Name: "b"})
-				if err != nil {
-					return err
-				}
-				return s.AddArticleToBoard(ctx, u, b.ID, a)
-			},
-			unref: func(s *Store, ctx context.Context, u, a int64) error {
-				bs, err := s.ListBoards(ctx, u)
-				if err != nil {
-					return err
-				}
-				return s.RemoveArticleFromBoard(ctx, u, bs[0].ID, a)
-			},
+			}
+			return s.AddArticleToBoard(ctx, u, b.ID, a)
 		},
 	}
-	for name, tc := range cases {
+	for name, ref := range cases {
 		t.Run(name, func(t *testing.T) {
 			s := NewTest(t)
 			ctx := context.Background()
@@ -402,45 +397,30 @@ func TestUnsubscribe_KeepsFeedWhileArticleReferenced(t *testing.T) {
 			f, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://x.test/feed", Title: "X"})
 			sub, _ := s.Subscribe(ctx, models.Subscription{UserID: u.ID, FeedID: f.ID})
 			art, _, _ := s.UpsertArticle(ctx, mkArticle(f.ID, "g1", "T", "h1", 1000))
-			if err := tc.ref(s, ctx, u.ID, art.ID); err != nil {
+			if err := ref(s, ctx, u.ID, art.ID); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.Unsubscribe(ctx, u.ID, sub.ID); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.GetArticle(ctx, art.ID); err != nil {
-				t.Fatalf("referenced article was deleted with its feed: %v", err)
-			}
-			if _, err := s.SweepOrphanFeeds(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.GetFeed(ctx, f.ID); err != nil {
-				t.Fatalf("sweep deleted a feed whose article is still referenced: %v", err)
-			}
-			if err := tc.unref(s, ctx, u.ID, art.ID); err != nil {
-				t.Fatal(err)
-			}
-			n, err := s.SweepOrphanFeeds(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.GetFeed(ctx, f.ID); !errors.Is(err, ErrNotFound) || n != 1 {
-				t.Errorf("unreferenced subscriber-less feed should be swept: n=%d err=%v", n, err)
+			if _, err := s.GetFeed(ctx, f.ID); !errors.Is(err, ErrNotFound) {
+				t.Errorf("feed kept by an invisible %s: err=%v", name, err)
 			}
 		})
 	}
 }
 
 // RepointSubscriptionFeed and DeleteUser drop orphaned feeds like Unsubscribe
-// does, so they must apply the same keep-while-referenced rule.
-func TestRepointAndDeleteUser_KeepReferencedFeed(t *testing.T) {
+// does, so they must apply the same keep-while-shared rule.
+func TestRepointAndDeleteUser_KeepSharedFeed(t *testing.T) {
 	s := NewTest(t)
 	ctx := context.Background()
 	alice, _ := s.CreateUser(ctx, models.User{Username: "alice", PasswordHash: "h"})
+	carol, _ := s.CreateUser(ctx, models.User{Username: "carol", PasswordHash: "h"})
 	old, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://old.test/feed", Title: "Old"})
 	sub, _ := s.Subscribe(ctx, models.Subscription{UserID: alice.ID, FeedID: old.ID})
 	art, _, _ := s.UpsertArticle(ctx, mkArticle(old.ID, "g1", "T", "h1", 1000))
-	if err := s.SetStarred(ctx, alice.ID, art.ID, true); err != nil {
+	if _, err := s.CreateShare(ctx, models.Share{ArticleID: art.ID, FromUser: alice.ID, ToUser: carol.ID}); err != nil {
 		t.Fatal(err)
 	}
 	newFeed, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://new.test/feed", Title: "New"})
@@ -448,26 +428,28 @@ func TestRepointAndDeleteUser_KeepReferencedFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.GetArticle(ctx, art.ID); err != nil {
-		t.Errorf("repoint deleted a starred article: %v", err)
+		t.Errorf("repoint deleted a shared article: %v", err)
 	}
 
-	// bob is the sole subscriber of solo and shares an article to alice, who
-	// stars it. Deleting bob cascades his share, but alice's star remains.
+	// alice shares an article from solo to carol, then unsubscribes, leaving
+	// bob as solo's last subscriber. Deleting bob must keep solo while
+	// alice's share stands.
 	bob, _ := s.CreateUser(ctx, models.User{Username: "bob", PasswordHash: "h"})
 	solo, _ := s.UpsertFeed(ctx, models.Feed{URL: "https://solo.test/feed", Title: "Solo"})
 	_, _ = s.Subscribe(ctx, models.Subscription{UserID: bob.ID, FeedID: solo.ID})
+	aliceSolo, _ := s.Subscribe(ctx, models.Subscription{UserID: alice.ID, FeedID: solo.ID})
 	soloArt, _, _ := s.UpsertArticle(ctx, mkArticle(solo.ID, "s1", "S", "hs", 1000))
-	if _, err := s.CreateShare(ctx, models.Share{ArticleID: soloArt.ID, FromUser: bob.ID, ToUser: alice.ID}); err != nil {
+	if _, err := s.CreateShare(ctx, models.Share{ArticleID: soloArt.ID, FromUser: alice.ID, ToUser: carol.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetStarred(ctx, alice.ID, soloArt.ID, true); err != nil {
+	if err := s.Unsubscribe(ctx, alice.ID, aliceSolo.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteUser(ctx, bob.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.GetArticle(ctx, soloArt.ID); err != nil {
-		t.Errorf("DeleteUser's orphan sweep deleted another user's starred article: %v", err)
+		t.Errorf("DeleteUser's orphan sweep deleted a shared article: %v", err)
 	}
 }
 

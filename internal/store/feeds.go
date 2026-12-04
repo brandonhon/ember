@@ -71,7 +71,7 @@ func (s *Store) GetFeed(ctx context.Context, id int64) (models.Feed, error) {
 
 // FeedsDue returns all feeds whose next_fetch is at or before the cutoff (or
 // is NULL — i.e. never fetched). Used by the poller. Feeds without a subscriber
-// are skipped: they exist only to preserve referenced articles (see
+// are skipped: they exist only to preserve shared articles (see
 // orphanFeedWhere), or are strays nobody reads. So are feeds with nothing to
 // fetch: email inboxes (kind='email') and synthetic non-http(s) feeds such as
 // the TT-RSS import feed.
@@ -397,7 +397,7 @@ func (s *Store) RepointSubscriptionFeed(ctx context.Context, userID, subID, newF
 
 // Unsubscribe deletes a user's subscription to a feed. The shared feed row is
 // retained if any other user is still subscribed, or if any of its articles is
-// still referenced (see orphanFeedWhere).
+// still shared (see orphanFeedWhere).
 func (s *Store) Unsubscribe(ctx context.Context, userID, subID int64) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -426,23 +426,21 @@ func (s *Store) Unsubscribe(ctx context.Context, userID, subID int64) error {
 }
 
 // orphanFeedWhere matches feeds that are safe to delete: no subscriber, and no
-// article that anyone still holds on to (shared, starred, read-later, pinned to
-// a board, or tagged). Deleting a feed cascades to its articles and from there
-// to every user's shares, state, board pins and tags, so a feed that still
-// carries such an article is kept — unpolled, since FeedsDue requires a
-// subscriber — until SweepOrphanFeeds finds it unreferenced. The reference set
-// is a non-correlated subquery so SQLite builds it once rather than per feed.
+// article that is still shared. Deleting a feed cascades to its articles and
+// from there to every user's shares, state, board pins and tags, so a feed
+// whose article sits in someone's Shared view is kept — unpolled, since
+// FeedsDue requires a subscriber — and the recipient's star, tags and pins on
+// it survive with the share. Other references (a former subscriber's own
+// stars, tags, pins) don't keep the feed: without a subscription or a share no
+// one can see those articles any more.
 const orphanFeedWhere = `
 	NOT EXISTS (SELECT 1 FROM subscriptions WHERE feed_id = feeds.id)
-	AND feeds.id NOT IN (
-		SELECT a.feed_id FROM articles a WHERE a.id IN (
-			SELECT article_id FROM shares
-			UNION SELECT article_id FROM article_state WHERE is_starred = 1 OR is_later = 1
-			UNION SELECT article_id FROM board_articles
-			UNION SELECT article_id FROM article_tags))`
+	AND NOT EXISTS (
+		SELECT 1 FROM shares sh JOIN articles a ON a.id = sh.article_id
+		WHERE a.feed_id = feeds.id)`
 
 // SweepOrphanFeeds deletes every subscriber-less feed none of whose articles is
-// still referenced (see orphanFeedWhere). Run from the scheduled retention
+// still shared (see orphanFeedWhere). Run from the scheduled retention
 // prune, it collects feeds kept alive at unsubscribe time once their last
 // reference is gone. Returns the number of feeds deleted.
 func (s *Store) SweepOrphanFeeds(ctx context.Context) (int, error) {

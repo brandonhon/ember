@@ -196,7 +196,7 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, patch UpdateUserPatch)
 // saved_searches, categories, user_digests). A subsequent sweep drops any
 // feeds that the deleted user was the sole subscriber to — the cascade on
 // subscriptions bypasses the refcount-and-drop logic in Unsubscribe — unless
-// another user still references one of their articles (see orphanFeedWhere).
+// one of their articles is still shared to someone (see orphanFeedWhere).
 func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
