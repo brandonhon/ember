@@ -48,6 +48,8 @@ Two safe exceptions:
 
 The login bypass uses **exact path match**, not suffix match.
 
+Every JSON endpoint, these exempt ones included, refuses a body whose `Content-Type` isn't `application/json` with `415`. A cross-site HTML form can only send `text/plain`, `application/x-www-form-urlencoded` or `multipart/form-data`, and `application/json` from another origin needs a CORS preflight Ember never grants. That is what stops login CSRF, where a forged form signs the victim's browser into an attacker's account.
+
 ## SSRF protection
 
 Every outbound URL fetch passes through `internal/urlcheck.Check`:

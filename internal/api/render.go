@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"mime"
 	"net/http"
 
 	"github.com/brandonhon/ember/internal/store"
@@ -91,7 +92,16 @@ func internalError(w http.ResponseWriter, op string, err error) {
 // whether decoding succeeded. Caps the body at maxJSONBody bytes via
 // MaxBytesReader so a slow-loris or huge-body client can't tie up the
 // connection or exhaust memory.
+//
+// Requires an application/json Content-Type (415 otherwise). A cross-site HTML
+// form can POST a JSON-shaped body as text/plain without a CORS preflight, so
+// on the CSRF-exempt pre-session endpoints (login, passkey login) the media
+// type is what stops a forged request; elsewhere it is defense in depth.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
+		return false
+	}
 	if r.Body == nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "empty body")
 		return false
