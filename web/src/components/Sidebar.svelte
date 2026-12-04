@@ -41,7 +41,7 @@
   let confirmReq = $state<ConfirmReq | null>(null);
   let confirmBusy = $state(false);
   async function runConfirm() {
-    if (!confirmReq) return;
+    if (!confirmReq || confirmBusy) return;
     confirmBusy = true;
     try {
       await confirmReq.run();
