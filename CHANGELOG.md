@@ -15,49 +15,44 @@ them.
 
 ## [Unreleased]
 
-### Security
+## [0.9.10] - 2026-11-30
 
-- **The Fever API key now changes whenever your password does.** A password
-  change (yours, or an admin reset) used to sign out every session but leave
-  the Fever key valid, so anyone who had seen it kept read and mark access to
-  the account through `/fever`. The key is now replaced on every password
-  change, and **Settings → Mobile clients** has a **Rotate API key** button
-  (current password required). After a password change, copy the new key into
-  your Fever apps (Reeder, FeedMe, …).
-- **Adding a passkey now asks for your current password**, like changing your
-  email or password already did. A stolen session could previously enroll an
-  attacker's passkey, which outlived a password change. Wrong guesses count
-  toward the same per-username lockout as the login form.
-- **One user can no longer exhaust server memory through filter previews.**
-  Every distinct regular expression checked by the filter preview or import
-  was cached for the life of the process; validation no longer caches, and the
-  cache used while filtering incoming articles is now bounded.
-- **Signing out now clears the previous user's data from the browser tab**:
-  the open view (including a search query), article list, selected article,
-  feeds and counts, plus the service worker's cached API responses. Before, a
-  second person signing in on the same tab briefly saw the first user's view
-  and could re-run their search.
+### Changed
 
-- **Login can no longer be forged from another website.** The JSON API now
-  requires `Content-Type: application/json` and answers anything else with
-  `415`. Before, a cross-site HTML form could submit a JSON-shaped body to the
-  login endpoint and sign a visitor into an attacker's account. Scripts that
-  call the API with `curl -d` must add `-H 'Content-Type: application/json'`.
-- Marking an article read "with its duplicates" now ignores article ids you
-  can't see. Sending another user's article id could reveal whether one of
-  your own articles had the same title or link.
-- Editing a feed's URL now checks that the subscription is yours before
-  fetching anything. Another user's id used to trigger an outbound fetch and
-  leave behind a stray feed that was polled forever.
-- Push notifications now stop after 10 redirects and time out after 30
-  seconds; a self-redirecting endpoint kept the server fetching indefinitely.
-- The outbound-request guard now also blocks multicast, reserved (`240.0.0.0/4`,
-  `198.18.0.0/15`) and IPv6 translation/tunnel ranges (`64:ff9b:1::/48`,
-  SIIT, Teredo, `ff00::/8`).
-- A feed's or OPML file's site link is dropped unless it is `http(s)`, so a
-  `javascript:` link can't reach Fever clients or an OPML export.
-- Digest email delivery now times out (30 s to connect, 2 min per message)
-  instead of hanging on a relay that stops responding.
+- The web app's JavaScript is 60% smaller (749 KB → 302 KB, 213 KB → 86 KB
+  gzipped): the public demo's sample data no longer ships in the regular
+  build.
+- **New home page for the project website.** ember-rss.com now opens on a
+  demo-first landing page: the live demo is the primary call to action,
+  followed by a short tour of the reader, AI summaries, rules and themes, a
+  reader-vs-self-hoster split and the install commands. It follows the site's
+  light/dark toggle and has its own phone layout. The site went live from
+  `develop` on 2026-11-23; this release brings `main` in line so a later
+  deploy from `main` doesn't roll it back.
+- The website now has a sitemap, a `robots.txt`, a canonical URL and its own
+  description and link-preview tags on every page, and schema.org structured
+  data on the home page. Home-page screenshots are served as WebP
+  (the largest drops from 1.4 MB to 127 KB), and the link-preview image was
+  redrawn to match the new home page. Website only — nothing here
+  reaches the Ember binary or container image.
+- **The public live demo is no longer indexed by search engines.** Its build
+  now carries `noindex`; the app you self-host is unchanged.
+- Bumped runtime dependencies: `modernc.org/sqlite` 1.61.1 → 1.63.0,
+  `pressly/goose` 3.29.0 → 3.30.2 (the schema-migration runner),
+  `emersion/go-smtp` 0.25.1 → 0.26.0, `golang.org/x/crypto` 0.58.0 → 0.59.0,
+  `golang.org/x/mod` 0.42.0 → 0.43.0 and `golang.org/x/net` 0.62.0 → 0.63.0
+  (HTTP/2 fixes). The web UI moved to Svelte 5.59.2. Web tooling moved to
+  Vite 8.4.0, jsdom 31.0.1, Playwright 1.65.1, Vitest 5.1.2,
+  `@sveltejs/vite-plugin-svelte` 7.3.2, `@axe-core/playwright` 4.14.1 and
+  `@testing-library/jest-dom` 8.0.0 (dev-only, not bundled into the Ember
+  binary).
+- The `node:26-alpine` base image (the stage that builds the web UI) moved to
+  its current digest, still a multi-arch index covering amd64 and arm64.
+- Bumped pinned actions: `github/codeql-action` 4.39.1 → 4.39.5 (all three of
+  `init`, `autobuild` and `analyze` to the same commit), `actions/setup-go`
+  7.0.0 → 7.1.0 and `actions/download-artifact` 8.0.1 → 8.0.2; the website
+  build's image tool `sharp` moved 0.34.5 → 0.35.5. Build infrastructure
+  only — none of them reaches the released binaries or container image.
 
 ### Fixed
 
@@ -108,47 +103,49 @@ them.
 - When sign-in is throttled, the login form now shows the message alone
   instead of prefixing it with `ApiError:`.
 
-### Changed
+### Security
 
-- The web app's JavaScript is 60% smaller (749 KB → 302 KB, 213 KB → 86 KB
-  gzipped): the public demo's sample data no longer ships in the regular
-  build.
+- **The Fever API key now changes whenever your password does.** A password
+  change (yours, or an admin reset) used to sign out every session but leave
+  the Fever key valid, so anyone who had seen it kept read and mark access to
+  the account through `/fever`. The key is now replaced on every password
+  change, and **Settings → Mobile clients** has a **Rotate API key** button
+  (current password required). After a password change, copy the new key into
+  your Fever apps (Reeder, FeedMe, …).
+- **Adding a passkey now asks for your current password**, like changing your
+  email or password already did. A stolen session could previously enroll an
+  attacker's passkey, which outlived a password change. Wrong guesses count
+  toward the same per-username lockout as the login form.
+- **One user can no longer exhaust server memory through filter previews.**
+  Every distinct regular expression checked by the filter preview or import
+  was cached for the life of the process; validation no longer caches, and the
+  cache used while filtering incoming articles is now bounded.
+- **Signing out now clears the previous user's data from the browser tab**:
+  the open view (including a search query), article list, selected article,
+  feeds and counts, plus the service worker's cached API responses. Before, a
+  second person signing in on the same tab briefly saw the first user's view
+  and could re-run their search.
 
-## [0.9.10] - 2026-11-30
-
-### Changed
-
-- **New home page for the project website.** ember-rss.com now opens on a
-  demo-first landing page: the live demo is the primary call to action,
-  followed by a short tour of the reader, AI summaries, rules and themes, a
-  reader-vs-self-hoster split and the install commands. It follows the site's
-  light/dark toggle and has its own phone layout. The site went live from
-  `develop` on 2026-11-23; this release brings `main` in line so a later
-  deploy from `main` doesn't roll it back.
-- The website now has a sitemap, a `robots.txt`, a canonical URL and its own
-  description and link-preview tags on every page, and schema.org structured
-  data on the home page. Home-page screenshots are served as WebP
-  (the largest drops from 1.4 MB to 127 KB), and the link-preview image was
-  redrawn to match the new home page. Website only — nothing here
-  reaches the Ember binary or container image.
-- **The public live demo is no longer indexed by search engines.** Its build
-  now carries `noindex`; the app you self-host is unchanged.
-- Bumped runtime dependencies: `modernc.org/sqlite` 1.61.1 → 1.63.0,
-  `pressly/goose` 3.29.0 → 3.30.2 (the schema-migration runner),
-  `emersion/go-smtp` 0.25.1 → 0.26.0, `golang.org/x/crypto` 0.58.0 → 0.59.0,
-  `golang.org/x/mod` 0.42.0 → 0.43.0 and `golang.org/x/net` 0.62.0 → 0.63.0
-  (HTTP/2 fixes). The web UI moved to Svelte 5.59.2. Web tooling moved to
-  Vite 8.4.0, jsdom 31.0.1, Playwright 1.65.1, Vitest 5.1.2,
-  `@sveltejs/vite-plugin-svelte` 7.3.2, `@axe-core/playwright` 4.14.1 and
-  `@testing-library/jest-dom` 8.0.0 (dev-only, not bundled into the Ember
-  binary).
-- The `node:26-alpine` base image (the stage that builds the web UI) moved to
-  its current digest, still a multi-arch index covering amd64 and arm64.
-- Bumped pinned actions: `github/codeql-action` 4.39.1 → 4.39.5 (all three of
-  `init`, `autobuild` and `analyze` to the same commit), `actions/setup-go`
-  7.0.0 → 7.1.0 and `actions/download-artifact` 8.0.1 → 8.0.2; the website
-  build's image tool `sharp` moved 0.34.5 → 0.35.5. Build infrastructure
-  only — none of them reaches the released binaries or container image.
+- **Login can no longer be forged from another website.** The JSON API now
+  requires `Content-Type: application/json` and answers anything else with
+  `415`. Before, a cross-site HTML form could submit a JSON-shaped body to the
+  login endpoint and sign a visitor into an attacker's account. Scripts that
+  call the API with `curl -d` must add `-H 'Content-Type: application/json'`.
+- Marking an article read "with its duplicates" now ignores article ids you
+  can't see. Sending another user's article id could reveal whether one of
+  your own articles had the same title or link.
+- Editing a feed's URL now checks that the subscription is yours before
+  fetching anything. Another user's id used to trigger an outbound fetch and
+  leave behind a stray feed that was polled forever.
+- Push notifications now stop after 10 redirects and time out after 30
+  seconds; a self-redirecting endpoint kept the server fetching indefinitely.
+- The outbound-request guard now also blocks multicast, reserved (`240.0.0.0/4`,
+  `198.18.0.0/15`) and IPv6 translation/tunnel ranges (`64:ff9b:1::/48`,
+  SIIT, Teredo, `ff00::/8`).
+- A feed's or OPML file's site link is dropped unless it is `http(s)`, so a
+  `javascript:` link can't reach Fever clients or an OPML export.
+- Digest email delivery now times out (30 s to connect, 2 min per message)
+  instead of hanging on a relay that stops responding.
 
 ## [0.9.9] - 2026-11-16
 
