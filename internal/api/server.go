@@ -314,7 +314,8 @@ func NewRouter(d Dependencies) http.Handler {
 
 			// Passkeys (self-service registration + management).
 			r.Get("/me/passkeys", d.handleListPasskeys)
-			r.Post("/me/passkeys/register/begin", d.handlePasskeyRegisterBegin)
+			// Register-begin re-checks the current password (see above).
+			r.With(loginLimiter.limitMiddleware).Post("/me/passkeys/register/begin", d.handlePasskeyRegisterBegin)
 			r.Post("/me/passkeys/register/finish", d.handlePasskeyRegisterFinish)
 			r.Patch("/me/passkeys/{id}", d.handlePasskeyRename)
 			r.Delete("/me/passkeys/{id}", d.handlePasskeyDelete)

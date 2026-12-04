@@ -413,8 +413,8 @@ export const api = {
 
   // Passkeys --------------------------------------------------------
   listPasskeys: () => call<PasskeySummary[]>("GET", "/api/me/passkeys"),
-  passkeyRegisterBegin: () =>
-    call<PasskeyChallenge>("POST", "/api/me/passkeys/register/begin"),
+  passkeyRegisterBegin: (current_password: string) =>
+    call<PasskeyChallenge>("POST", "/api/me/passkeys/register/begin", { current_password }),
   passkeyRegisterFinish: (session_id: string, name: string, response: unknown) =>
     call<PasskeySummary>("POST", "/api/me/passkeys/register/finish", {
       session_id,

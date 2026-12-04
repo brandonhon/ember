@@ -106,7 +106,7 @@ HTTPS                Caddy
 
 Browsers store a server-side session cookie + a CSRF cookie. State-changing routes (`POST/PATCH/DELETE`) must echo the CSRF cookie in `X-Ember-CSRF`.
 
-`/api/auth/*` carries two independent throttles, because they answer different questions. The per-IP token bucket bounds one *source*; the per-username backoff in `internal/auth/throttle.go` bounds one *account*, which is what a credential-stuffing run spread across many addresses actually attacks. The username throttle is consulted before the user lookup and before any argon2 work, so rejected traffic costs a single indexed read rather than a 64 MiB key derivation. The signed-in endpoints that re-check the current password — `POST /api/me/password`, `PATCH /api/me/email` and `POST /api/me/fever-key/rotate` — sit behind both throttles as well, so a stolen session isn't a side door for guessing the password.
+`/api/auth/*` carries two independent throttles, because they answer different questions. The per-IP token bucket bounds one *source*; the per-username backoff in `internal/auth/throttle.go` bounds one *account*, which is what a credential-stuffing run spread across many addresses actually attacks. The username throttle is consulted before the user lookup and before any argon2 work, so rejected traffic costs a single indexed read rather than a 64 MiB key derivation. The signed-in endpoints that re-check the current password — `POST /api/me/password`, `PATCH /api/me/email`, `POST /api/me/fever-key/rotate` and `POST /api/me/passkeys/register/begin` — sit behind both throttles as well, so a stolen session isn't a side door for guessing the password.
 
 ## Poller state machine
 

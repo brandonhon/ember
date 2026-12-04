@@ -1009,6 +1009,7 @@
   let passkeyMsg = $state("");
   let passkeyBusy = $state<string>(""); // "register" | "delete:<id>"
   let newPasskeyName = $state("");
+  let newPasskeyPassword = $state("");
   async function loadPasskeys() {
     passkeyErr = "";
     try {
@@ -1048,11 +1049,16 @@
   }
   async function addPasskey() {
     if (DEMO) { notifyDemoBlocked(); return; }
-    passkeyBusy = "register";
     passkeyErr = "";
     passkeyMsg = "";
+    if (!newPasskeyPassword) {
+      passkeyErr = "Enter your current password to register a passkey.";
+      return;
+    }
+    passkeyBusy = "register";
     try {
-      const begin = await api.passkeyRegisterBegin();
+      const begin = await api.passkeyRegisterBegin(newPasskeyPassword);
+      newPasskeyPassword = "";
       const cred = await createPasskey(begin.data.options as any);
       const name = newPasskeyName.trim() || "Passkey";
       await api.passkeyRegisterFinish(begin.data.session_id, name, cred);
@@ -1651,6 +1657,10 @@
               <label class="pref-row">
                 <div><div class="pref-label">Device name</div><div class="pref-hint">Something you'll recognize at sign-in.</div></div>
                 <input class="row-input" type="text" bind:value={newPasskeyName} placeholder="e.g. MacBook Touch ID" maxlength="60" />
+              </label>
+              <label class="pref-row">
+                <div><div class="pref-label">Current password</div><div class="pref-hint">Required to add a sign-in method.</div></div>
+                <input class="row-input" type="password" bind:value={newPasskeyPassword} autocomplete="current-password" data-testid="passkey-register-password" />
               </label>
               <div class="actions">
                 <button
