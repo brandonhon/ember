@@ -393,7 +393,7 @@
   function askCleanup() {
     confirmReq = {
       title: "Clean up old articles?",
-      message: `Permanently delete articles older than ${dbState?.cleanup_older_days ?? 90} days that aren't starred, in a board, or saved for later. The database file is compacted afterwards.`,
+      message: `Permanently delete articles older than ${dbState?.cleanup_older_days ?? 90} days that aren't starred, saved for later, in a board, tagged or shared. The database file is compacted afterwards.`,
       confirmLabel: "Clean up",
       destructive: true,
       run: () => runCleanup(),
@@ -2618,7 +2618,7 @@
               <div class="pref-row">
                 <div>
                   <div class="pref-label">Run cleanup now</div>
-                  <div class="pref-hint">Delete read articles older than the scheduled window above that aren't starred, in a board, or saved. Compacts afterwards.</div>
+                  <div class="pref-hint">Delete read articles older than the scheduled window above that aren't starred, saved, in a board, tagged or shared. Compacts afterwards.</div>
                 </div>
                 <button class="pack-btn" on:click={askCleanup} disabled={dbBusy === "cleanup"} data-testid="db-cleanup">
                   {dbBusy === "cleanup" ? "Cleaning…" : "Clean up now"}
