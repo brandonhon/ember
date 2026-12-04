@@ -33,26 +33,17 @@ func (s *Store) FeverItemIDs(ctx context.Context, userID int64, flag string) ([]
 	if flag == "saved" {
 		cond = "IFNULL(st.is_starred,0) = 1"
 	}
-	rows, err := s.DB.QueryContext(ctx, fmt.Sprintf(`
+	out, err := queryColumn[int64](ctx, s.DB, fmt.Sprintf(`
 SELECT a.id
 FROM articles a
 JOIN subscriptions sub ON sub.feed_id = a.feed_id AND sub.user_id = ? AND sub.muted = 0
 LEFT JOIN article_state st ON st.article_id = a.id AND st.user_id = ?
 WHERE %s
 ORDER BY a.id ASC`, cond), userID, userID)
-	if err != nil {
-		return nil, err
+	if out == nil {
+		out = []int64{} // never nil, matching FeverItems
 	}
-	defer rows.Close()
-	out := []int64{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
+	return out, err
 }
 
 // FeverItemQuery selects a page of Fever items. The mode is chosen in priority
@@ -102,24 +93,19 @@ LEFT JOIN article_state st ON st.article_id = a.id AND st.user_id = ?`
 	query += "\nLIMIT ?"
 	args = append(args, q.Limit)
 
-	rows, err := s.DB.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []models.ArticleView{}
-	for rows.Next() {
+	out, err := queryAll(ctx, s.DB, func(r scannable) (models.ArticleView, error) {
 		var v models.ArticleView
 		var ir, is int
-		if err := rows.Scan(&v.ID, &v.FeedID, &v.URL, &v.Title, &v.Author,
-			&v.ContentHTML, &v.PublishedAt, &ir, &is); err != nil {
-			return nil, err
-		}
+		err := r.Scan(&v.ID, &v.FeedID, &v.URL, &v.Title, &v.Author,
+			&v.ContentHTML, &v.PublishedAt, &ir, &is)
 		v.IsRead = ir == 1
 		v.IsStarred = is == 1
-		out = append(out, v)
+		return v, err
+	}, query, args...)
+	if out == nil {
+		out = []models.ArticleView{}
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 // FeverTotalItems returns the total number of items stored for the user across

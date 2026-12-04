@@ -68,22 +68,13 @@ FROM shares WHERE to_user = ?`
 		q += " AND seen = 0"
 	}
 	q += " ORDER BY created_at DESC, id DESC LIMIT ?"
-	rows, err := s.DB.QueryContext(ctx, q, userID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []models.Share
-	for rows.Next() {
+	return queryAll(ctx, s.DB, func(r scannable) (models.Share, error) {
 		var sh models.Share
 		var seen int
-		if err := rows.Scan(&sh.ID, &sh.ArticleID, &sh.FromUser, &sh.ToUser, &sh.Note, &sh.CreatedAt, &seen); err != nil {
-			return nil, err
-		}
+		err := r.Scan(&sh.ID, &sh.ArticleID, &sh.FromUser, &sh.ToUser, &sh.Note, &sh.CreatedAt, &seen)
 		sh.Seen = seen == 1
-		out = append(out, sh)
-	}
-	return out, rows.Err()
+		return sh, err
+	}, q, userID, limit)
 }
 
 // MarkShareSeen marks a share as seen for the recipient.

@@ -79,7 +79,7 @@ func (s *Store) FeedsDue(ctx context.Context, cutoff int64, limit int) ([]models
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.DB.QueryContext(ctx, `
+	return queryAll(ctx, s.DB, scanFeed, `
 		SELECT id, url, IFNULL(site_url,''), title, IFNULL(favicon_url,''),
 		       IFNULL(etag,''), IFNULL(last_modified,''),
 		       IFNULL(last_fetched,0), IFNULL(next_fetch,0),
@@ -91,19 +91,6 @@ func (s *Store) FeedsDue(ctx context.Context, cutoff int64, limit int) ([]models
 		  AND (url LIKE 'http://%' OR url LIKE 'https://%')
 		ORDER BY IFNULL(next_fetch,0)
 		LIMIT ?`, cutoff, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []models.Feed
-	for rows.Next() {
-		f, err := scanFeed(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
 }
 
 // UpdateFeedFetchPatch records the result of a poll cycle.
@@ -481,21 +468,8 @@ func (s *Store) ReorderSubscriptions(ctx context.Context, userID int64, ids []in
 // ListSubscriberIDs returns the user_ids subscribed to the given feed. Used
 // by the poller to fan out filter application across users.
 func (s *Store) ListSubscriberIDs(ctx context.Context, feedID int64) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
+	return queryColumn[int64](ctx, s.DB,
 		`SELECT user_id FROM subscriptions WHERE feed_id = ?`, feedID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
 }
 
 // ListFeedsForUser returns the user's subscriptions joined with feed metadata
@@ -520,7 +494,7 @@ func (s *Store) ListFeedsForUser(ctx context.Context, userID, unreadCutoff int64
 		gate = " AND " + g
 		gateArgs = ga
 	}
-	rows, err := s.reader().QueryContext(ctx, `
+	return queryAll(ctx, s.reader(), scanFeedWithCounts, `
 		SELECT f.id, f.url, IFNULL(f.site_url,''), f.title, IFNULL(f.favicon_url,''),
 		       IFNULL(f.etag,''), IFNULL(f.last_modified,''),
 		       IFNULL(f.last_fetched,0), IFNULL(f.next_fetch,0),
@@ -541,33 +515,25 @@ func (s *Store) ListFeedsForUser(ctx context.Context, userID, unreadCutoff int64
 		// Positional: the window placeholder, then the gate's (if any), then
 		// the outer user id — the gate is interpolated between them.
 		append(append([]any{unreadCutoff}, gateArgs...), userID)...)
-	if err != nil {
-		return nil, err
+}
+
+func scanFeedWithCounts(row scannable) (models.FeedWithCounts, error) {
+	var f models.FeedWithCounts
+	var catID sql.NullInt64
+	var muted, summarize int
+	err := row.Scan(
+		&f.ID, &f.URL, &f.SiteURL, &f.Title, &f.FaviconURL,
+		&f.ETag, &f.LastModified, &f.LastFetched, &f.NextFetch,
+		&f.FetchInterval, &f.ErrorCount, &f.LastError, &f.CreatedAt,
+		&f.SubscriptionID, &catID, &f.TitleOverride, &muted, &summarize, &f.SummarizeMode, &f.Position, &f.Unread,
+	)
+	if catID.Valid {
+		v := catID.Int64
+		f.CategoryID = &v
 	}
-	defer rows.Close()
-	var out []models.FeedWithCounts
-	for rows.Next() {
-		var f models.FeedWithCounts
-		var catID sql.NullInt64
-		var muted, summarize int
-		err := rows.Scan(
-			&f.ID, &f.URL, &f.SiteURL, &f.Title, &f.FaviconURL,
-			&f.ETag, &f.LastModified, &f.LastFetched, &f.NextFetch,
-			&f.FetchInterval, &f.ErrorCount, &f.LastError, &f.CreatedAt,
-			&f.SubscriptionID, &catID, &f.TitleOverride, &muted, &summarize, &f.SummarizeMode, &f.Position, &f.Unread,
-		)
-		if err != nil {
-			return nil, err
-		}
-		if catID.Valid {
-			v := catID.Int64
-			f.CategoryID = &v
-		}
-		f.Muted = muted == 1
-		f.Summarize = summarize == 1
-		out = append(out, f)
-	}
-	return out, rows.Err()
+	f.Muted = muted == 1
+	f.Summarize = summarize == 1
+	return f, err
 }
 
 func scanFeed(row scannable) (models.Feed, error) {

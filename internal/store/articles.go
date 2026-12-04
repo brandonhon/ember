@@ -229,22 +229,9 @@ func (s *Store) ClearAllSummaries(ctx context.Context) ([]int64, error) {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx,
+	ids, err := queryColumn[int64](ctx, tx,
 		`SELECT id FROM articles WHERE IFNULL(summary_model,'') <> '' AND summary_model <> 'excluded'`)
 	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 {
@@ -264,22 +251,9 @@ func (s *Store) ListUnsummarizedIDs(ctx context.Context, limit int) ([]int64, er
 	if limit <= 0 {
 		limit = 256
 	}
-	rows, err := s.DB.QueryContext(ctx,
+	return queryColumn[int64](ctx, s.DB,
 		`SELECT id FROM articles WHERE IFNULL(summary_model,'') = '' ORDER BY id DESC LIMIT ?`,
 		limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }
 
 // MarkUnsummarizedDisabled stamps summary_model='disabled' on every article the
@@ -374,21 +348,8 @@ func (s *Store) ResetSummariesByFeed(ctx context.Context, feedID int64) ([]int64
 // summary_model and summary on those same rows, returning the ids so the caller
 // can re-enqueue them. Returns nil (no UPDATE issued) when nothing matches.
 func (s *Store) resetSummaryMarker(ctx context.Context, where string, args ...any) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM articles WHERE `+where, args...)
+	ids, err := queryColumn[int64](ctx, s.DB, `SELECT id FROM articles WHERE `+where, args...)
 	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 {

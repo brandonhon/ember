@@ -69,7 +69,12 @@ func (s *Store) UserStatsSnapshot(ctx context.Context, userID int64) (UserStats,
 	}
 
 	// Top 10 feeds by read articles in the last 30 days.
-	rows, err := s.DB.QueryContext(ctx, `
+	var err error
+	out.TopFeeds, err = queryAll(ctx, s.DB, func(r scannable) (TopFeed, error) {
+		var t TopFeed
+		err := r.Scan(&t.FeedID, &t.Title, &t.ReadCount)
+		return t, err
+	}, `
 		SELECT a.feed_id, IFNULL(NULLIF(s.title_override,''), f.title) AS title, COUNT(*) AS n
 		FROM article_state st
 		JOIN articles a ON a.id = st.article_id
@@ -80,16 +85,5 @@ func (s *Store) UserStatsSnapshot(ctx context.Context, userID int64) (UserStats,
 		ORDER BY n DESC
 		LIMIT 10`,
 		userID, monthStart)
-	if err != nil {
-		return out, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var t TopFeed
-		if err := rows.Scan(&t.FeedID, &t.Title, &t.ReadCount); err != nil {
-			return out, err
-		}
-		out.TopFeeds = append(out.TopFeeds, t)
-	}
-	return out, rows.Err()
+	return out, err
 }
