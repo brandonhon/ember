@@ -15,6 +15,23 @@ them.
 
 ## [Unreleased]
 
+### Changed
+
+- Bumped runtime dependencies: `golang.org/x/crypto` 0.61.0 → 0.62.0 and
+  `golang.org/x/net` 0.64.0 → 0.65.0. The web UI moved to Svelte 5.61.1;
+  web tooling to jsdom 31.3.0 and svelte-check 4.8.1 (dev-only).
+- The `busybox` image used while building the release container (to
+  prepare `/data`) moved to its current digest, still a multi-arch index.
+- Bumped pinned actions: `github/codeql-action` 4.39.5 → 4.39.7 (all three
+  of `init`, `autobuild` and `analyze` together), `actions/setup-node`
+  7.1.0 → 7.2.0, `actions/upload-artifact` 7.0.1 → 7.0.2,
+  `docker/login-action` 4.7.0 → 4.8.0 and `softprops/action-gh-release`
+  3.0.3 → 3.0.6; the website build's image tool `sharp` moved 0.35.5 →
+  0.35.6. Build infrastructure only — none of them reaches the released
+  binaries or container image.
+- A weekly `govulncheck` run on `main` (`.github/workflows/vulncheck.yml`)
+  catches new Go advisories between code changes. Build infrastructure only.
+
 ## [0.9.11] - 2026-12-18
 
 ### Security
