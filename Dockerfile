@@ -18,7 +18,7 @@ RUN npm run build
 
 # Build the Go binary (CGO_ENABLED=0 — modernc.org/sqlite is pure Go).
 # The image's Go version must satisfy go.mod's `go` directive, and the digest
-# freezes it at an exact patch (1.26.11 as pinned, which is what go.mod asks
+# freezes it at an exact patch (1.26.12 as pinned, which is what go.mod asks
 # for). Raising the `go` directive past the pinned toolchain therefore breaks
 # this build until the digest moves too — bump them in the same change.
 FROM golang:1.26-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS build
