@@ -15,10 +15,14 @@ them.
 
 ## [Unreleased]
 
-## [0.9.10] - 2026-12-07
+## [0.9.10] - 2026-12-18
 
 ### Changed
 
+- **A shorter README** (227 → 63 lines): a one-command `docker run` to try
+  Ember, the full-stack quick start, a feature summary and links to the
+  docs site, which already holds the configuration reference, architecture
+  and development notes.
 - The web app's JavaScript is 60% smaller (749 KB → 302 KB, 213 KB → 86 KB
   gzipped): the public demo's sample data no longer ships in the regular
   build.
