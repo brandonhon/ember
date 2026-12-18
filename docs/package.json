@@ -14,5 +14,8 @@
   "devDependencies": {
     "sharp": "^0.35.5",
     "vitepress": "^1.5.0"
+  },
+  "overrides": {
+    "vite": "6.4.6"
   }
 }
