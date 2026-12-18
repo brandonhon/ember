@@ -15,12 +15,16 @@ them.
 
 ## [Unreleased]
 
-### Changed
+## [0.9.11] - 2026-12-18
 
-- The docs site's build tool now runs Vite 6.4.6 (pinned under VitePress
-  1.6.4, which asks for Vite 5) to clear the critical dev-server advisory
-  GHSA-p4f5-76q4-ffq7, which has no fixed Vite 5. Website build only —
-  nothing here reaches the Ember binary or container image.
+### Security
+
+- The docs site's build tool moved to Vite 6.4.6 (pinned under VitePress
+  1.6.4, which asks for Vite 5) to clear the critical dev-server
+  remote-code-execution advisory GHSA-p4f5-76q4-ffq7, which has no fixed
+  Vite 5. Only `vitepress dev` exposed to a network was affected. Website
+  build only — nothing here reaches the Ember binary or container image,
+  which are unchanged from 0.9.10.
 
 ## [0.9.10] - 2026-12-18
 
@@ -1179,7 +1183,8 @@ TT-RSS full migration (subscriptions, folders, starred/archived) and fail-fast
 admin bootstrap. See the
 [v0.8.7 release](https://github.com/brandonhon/ember/releases/tag/v0.8.7).
 
-[Unreleased]: https://github.com/brandonhon/ember/compare/v0.9.10...develop
+[Unreleased]: https://github.com/brandonhon/ember/compare/v0.9.11...develop
+[0.9.11]: https://github.com/brandonhon/ember/compare/v0.9.10...v0.9.11
 [0.9.10]: https://github.com/brandonhon/ember/compare/v0.9.9...v0.9.10
 [0.9.9]: https://github.com/brandonhon/ember/compare/v0.9.8...v0.9.9
 [0.9.8]: https://github.com/brandonhon/ember/compare/v0.9.7...v0.9.8
