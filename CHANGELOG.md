@@ -37,17 +37,18 @@ them.
   reaches the Ember binary or container image.
 - **The public live demo is no longer indexed by search engines.** Its build
   now carries `noindex`; the app you self-host is unchanged.
-- Bumped runtime dependencies: `modernc.org/sqlite` 1.61.1 → 1.63.0,
+- Bumped runtime dependencies: `modernc.org/sqlite` 1.61.1 → 1.64.0,
   `pressly/goose` 3.29.0 → 3.30.2 (the schema-migration runner),
-  `emersion/go-smtp` 0.25.1 → 0.26.0, `golang.org/x/crypto` 0.58.0 → 0.59.0,
-  `golang.org/x/mod` 0.42.0 → 0.43.0 and `golang.org/x/net` 0.62.0 → 0.63.0
-  (HTTP/2 fixes). The web UI moved to Svelte 5.59.2. Web tooling moved to
-  Vite 8.4.0, jsdom 31.0.1, Playwright 1.65.1, Vitest 5.1.2,
-  `@sveltejs/vite-plugin-svelte` 7.3.2, `@axe-core/playwright` 4.14.1 and
-  `@testing-library/jest-dom` 8.0.0 (dev-only, not bundled into the Ember
-  binary).
-- The `node:26-alpine` base image (the stage that builds the web UI) moved to
-  its current digest, still a multi-arch index covering amd64 and arm64.
+  `emersion/go-smtp` 0.25.1 → 0.26.0, `mmcdole/gofeed` 1.5.0 → 1.7.0 (the
+  feed parser), `golang.org/x/crypto` 0.58.0 → 0.61.0,
+  `golang.org/x/mod` 0.42.0 → 0.44.0 and `golang.org/x/net` 0.62.0 → 0.64.0
+  (HTTP/2 fixes). The web UI moved to Svelte 5.60.2. Web tooling moved to
+  Vite 8.4.4, jsdom 31.2.0, Playwright 1.66.0, Vitest 5.1.2,
+  `@sveltejs/vite-plugin-svelte` 7.3.3, svelte-check 4.8.0,
+  `@axe-core/playwright` 4.14.1 and `@testing-library/jest-dom` 8.0.0
+  (dev-only, not bundled into the Ember binary).
+- The `node:26-alpine` and `golang:1.26-alpine` base images moved to their
+  current digests, still multi-arch indexes covering amd64 and arm64.
 - Bumped pinned actions: `github/codeql-action` 4.39.1 → 4.39.5 (all three of
   `init`, `autobuild` and `analyze` to the same commit), `actions/setup-go`
   7.0.0 → 7.1.0 and `actions/download-artifact` 8.0.1 → 8.0.2; the website
@@ -105,6 +106,17 @@ them.
 
 ### Security
 
+- **Built with Go 1.26.12** (from 1.26.11), which fixes five standard-library
+  vulnerabilities reachable from Ember's HTTP handlers: excessive allocations
+  in media-type parsing (GO-2026-7037), large `Content-Disposition` headers
+  pinned in memory by multipart forms (GO-2026-7039), an HTTP/2 proxy
+  connection pooled under the wrong authority (GO-2026-7049), and CPU
+  exhaustion in IDNA processing (GO-2026-7051) and `ReverseProxy` trailer
+  forwarding (GO-2026-7052).
+- Vite moved past the critical dev-server remote-code-execution advisory
+  (GHSA-p4f5-76q4-ffq7, fixed in 8.3.7). Only `npm run dev` with the dev
+  server exposed to the network was affected; the Ember binary and container
+  image never include Vite.
 - **The Fever API key now changes whenever your password does.** A password
   change (yours, or an admin reset) used to sign out every session but leave
   the Fever key valid, so anyone who had seen it kept read and mark access to

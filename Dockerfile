@@ -9,7 +9,7 @@
 # it. Dependabot moves both together (.github/dependabot.yml).
 
 # Build the Svelte SPA.
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS web
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -18,10 +18,10 @@ RUN npm run build
 
 # Build the Go binary (CGO_ENABLED=0 — modernc.org/sqlite is pure Go).
 # The image's Go version must satisfy go.mod's `go` directive, and the digest
-# freezes it at an exact patch (1.26.11 as pinned, which is what go.mod asks
+# freezes it at an exact patch (1.26.12 as pinned, which is what go.mod asks
 # for). Raising the `go` directive past the pinned toolchain therefore breaks
 # this build until the digest moves too — bump them in the same change.
-FROM golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build
+FROM golang:1.26-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS build
 WORKDIR /src
 RUN apk add --no-cache git ca-certificates
 COPY go.mod go.sum ./
