@@ -26,6 +26,7 @@
   import { onMount } from "svelte";
   import { refreshSidebar, loadArticles, activeView, smartCounts, refreshSmartCounts } from "../lib/stores";
   import { DEMO, notifyDemoBlocked } from "../demo/demo";
+  import { Action, errMessage } from "../lib/action.svelte";
   import FilterManager from "./FilterManager.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
 
@@ -39,7 +40,7 @@
   let confirmReq = $state<ConfirmReq | null>(null);
   let confirmBusy = $state(false);
   async function runConfirm() {
-    if (!confirmReq) return;
+    if (!confirmReq || confirmBusy) return;
     confirmBusy = true;
     try {
       await confirmReq.run();
@@ -109,31 +110,24 @@
   let ttStarred = $state(true);
   let ttArchived = $state(true);
   // TT-RSS importer state (live pull + file upload).
-  let importBusy = $state(false);
-  let importMsg = $state("");
-  let importErr = $state("");
+  const importAct = new Action();
   // OPML importer state — kept separate so an OPML import has its own status and
   // never touches the TT-RSS card (or disables its inputs).
-  let opmlBusy = $state(false);
-  let opmlMsg = $state("");
-  let opmlErr = $state("");
+  const opmlAct = new Action();
   let ttrssFileInput: HTMLInputElement | undefined = $state();
   let opmlFileInput: HTMLInputElement | undefined = $state();
 
   async function ttrssLivePull() {
     if (DEMO) { notifyDemoBlocked(); return; }
     if (!ttUrl.trim() || !ttUser.trim()) {
-      importErr = "URL and username are required";
+      importAct.err = "URL and username are required";
       return;
     }
     if (!ttFeeds && !ttStarred && !ttArchived) {
-      importErr = "Pick at least one of Subscriptions / Starred / Archived";
+      importAct.err = "Pick at least one of Subscriptions / Starred / Archived";
       return;
     }
-    importErr = "";
-    importMsg = "";
-    importBusy = true;
-    try {
+    await importAct.run(async () => {
       const res = await api.importTTRSSAPI({
         url: ttUrl.trim(),
         username: ttUser.trim(),
@@ -151,32 +145,28 @@
       }
       if (ttStarred || ttArchived)
         parts.push(`${res.data.imported} of ${res.data.total} articles`);
-      importMsg = `Migrated ${parts.join(" and ")}.`;
+      importAct.msg = `Migrated ${parts.join(" and ")}.`;
       await refreshSidebar();
-    } catch (e) {
-      importErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      importBusy = false;
-    }
+    });
   }
 
   async function ttrssFilePick(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
-    importErr = "";
-    importMsg = "Importing…";
-    importBusy = true;
+    importAct.err = "";
+    importAct.msg = "Importing…";
+    importAct.busy = true;
     try {
       const res = await api.importTTRSS(file);
-      importMsg = `Imported ${res.data.imported} of ${res.data.total} articles.`;
+      importAct.msg = `Imported ${res.data.imported} of ${res.data.total} articles.`;
       await refreshSidebar();
     } catch (err) {
-      importErr = err instanceof ApiError ? err.message : String(err);
-      importMsg = "";
+      importAct.err = errMessage(err);
+      importAct.msg = "";
     } finally {
       input.value = "";
-      importBusy = false;
+      importAct.busy = false;
     }
   }
 
@@ -184,20 +174,20 @@
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
-    opmlErr = "";
-    opmlMsg = `Importing ${file.name}…`;
-    opmlBusy = true;
+    opmlAct.err = "";
+    opmlAct.msg = `Importing ${file.name}…`;
+    opmlAct.busy = true;
     try {
       const res = await api.importOPML(file);
       const n = res.data.imported;
-      opmlMsg = `Imported ${n} ${n === 1 ? "subscription" : "subscriptions"}.`;
+      opmlAct.msg = `Imported ${n} ${n === 1 ? "subscription" : "subscriptions"}.`;
       await refreshSidebar();
     } catch (err) {
-      opmlErr = err instanceof ApiError ? err.message : String(err);
-      opmlMsg = "";
+      opmlAct.err = errMessage(err);
+      opmlAct.msg = "";
     } finally {
       input.value = "";
-      opmlBusy = false;
+      opmlAct.busy = false;
     }
   }
 
@@ -213,140 +203,126 @@
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
-      opmlErr = err instanceof ApiError ? err.message : String(err);
+      opmlAct.err = errMessage(err);
     }
   }
 
-  // Human-readable label for the active section, used in the mobile drill-down
-  // header. Keeps in sync with the nav button text.
-  const sectionLabel = $derived.by((): string => {
-    switch (section) {
-      case "profile": return "Profile";
-      case "passkeys": return "Passkeys";
-      case "notifications": return "Notifications";
-      case "inbox": return "Email inbox";
-      case "preferences": return "Preferences";
-      case "mobile": return "Mobile clients";
-      case "filters": return "Filters";
-      case "feeds": return "Feeds";
-      case "stats": return "Reading stats";
-      case "digest": return "Daily digest";
-      case "starter": return "Starter packs";
-      case "import": return "Import & migrate";
-      case "llm": return "Language model";
-      case "branding": return "Branding";
-      case "database": return "Database";
-      case "session": return "Sessions";
-      case "email": return "Email / SMTP";
-      case "users": return "Users";
-      case "about": return "About";
+  // Settings rail, in display order. `label` is the nav button text, the
+  // mobile drill-down header and the section's <h3>; the group's `eyebrow`
+  // (default: its label) heads each section. `admin` hides the entry (and the
+  // whole group) from non-admins and tints its icon.
+  type NavItem = { id: Section; label: string; admin?: boolean };
+  type NavGroup = { label: string; eyebrow?: string; admin?: boolean; items: NavItem[] };
+  const NAV: NavGroup[] = [
+    { label: "Account", items: [
+      { id: "profile", label: "Profile" },
+      { id: "passkeys", label: "Passkeys" },
+      { id: "notifications", label: "Notifications" },
+      { id: "inbox", label: "Email inbox" },
+    ] },
+    { label: "Reading", items: [
+      { id: "preferences", label: "Preferences" },
+      { id: "filters", label: "Filters" },
+      { id: "feeds", label: "Feeds", admin: true },
+      { id: "digest", label: "Daily digest" },
+      { id: "stats", label: "Reading stats" },
+      { id: "mobile", label: "Mobile clients" },
+    ] },
+    { label: "Import & Data", eyebrow: "Import & data", items: [
+      { id: "import", label: "Import & migrate" },
+      { id: "starter", label: "Starter packs" },
+    ] },
+    { label: "Administration", admin: true, items: [
+      { id: "llm", label: "Language model", admin: true },
+      { id: "branding", label: "Branding", admin: true },
+      { id: "database", label: "Database", admin: true },
+      { id: "session", label: "Sessions", admin: true },
+      { id: "email", label: "Email / SMTP", admin: true },
+      { id: "users", label: "Users", admin: true },
+    ] },
+    { label: "System", items: [
+      { id: "about", label: "About" },
+    ] },
+  ];
+  const activeNav = $derived.by(() => {
+    for (const g of NAV) {
+      const item = g.items.find((i) => i.id === section);
+      if (item) return { group: g, item };
     }
+    return undefined;
   });
+  // Human-readable label for the active section, used in the mobile drill-down
+  // header.
+  const sectionLabel = $derived(activeNav?.item.label ?? "");
 
   // Daily digest state -------------------------------------------------
   let digest = $state<UserDigest | null>(null);
-  let digestErr = $state("");
-  let digestMsg = $state("");
-  let digestBusy = $state(false);
+  const digestAct = new Action();
   async function loadDigest() {
-    digestErr = "";
-    try {
+    await digestAct.attempt(async () => {
       const res = await api.getDigest();
       digest = res.data;
-    } catch (e) {
-      digestErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
   async function saveDigest() {
-    if (!digest) return;
-    digestBusy = true;
-    digestMsg = "";
-    digestErr = "";
-    try {
+    const d = digest;
+    if (!d) return;
+    await digestAct.run(async () => {
       // Send only the fields the client owns. user_id / last_sent_at are
       // server-set; posting the whole GET response back is what broke saving
       // (issue #161).
       const res = await api.setDigest({
-        enabled: digest.enabled,
-        view_kind: digest.view_kind,
-        view_value: digest.view_value,
-        hour_utc: digest.hour_utc,
-        minute_utc: digest.minute_utc,
-        email_override: digest.email_override,
+        enabled: d.enabled,
+        view_kind: d.view_kind,
+        view_value: d.view_value,
+        hour_utc: d.hour_utc,
+        minute_utc: d.minute_utc,
+        email_override: d.email_override,
       });
       digest = res.data;
-      digestMsg = "Saved";
-    } catch (e) {
-      digestErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      digestBusy = false;
-      setTimeout(() => (digestMsg = ""), 3000);
-    }
+      digestAct.msg = "Saved";
+    }, { clearMs: 3000 });
   }
 
   // Reading stats state -----------------------------------------------
   let statsData = $state<UserStats | null>(null);
-  let statsErr = $state("");
+  const statsAct = new Action();
   async function loadStats() {
-    statsErr = "";
-    try {
+    await statsAct.attempt(async () => {
       const res = await api.getStats();
       statsData = res.data;
-    } catch (e) {
-      statsErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
 
   // Database admin state ----------------------------------------------
   let dbState = $state<DBStatus | null>(null);
-  let dbErr = $state("");
-  let dbMsg = $state("");
+  const dbAct = new Action();
   let dbBusy = $state("");
+  const setDBBusy = (key: string) => (on: boolean) => (dbBusy = on ? key : "");
   // "Back up now" status is shown next to the button (under the Run now row),
   // not at the top of the section with the schedule/cleanup messages.
-  let backupErr = $state("");
-  let backupMsg = $state("");
+  const backupAct = new Action();
   // "Export now" status, shown by the OPML export button (below Save schedule).
-  let opmlExportErr = $state("");
-  let opmlExportMsg = $state("");
+  const opmlExportAct = new Action();
   async function loadDB() {
-    dbErr = "";
-    try {
+    await dbAct.attempt(async () => {
       const res = await api.getDBStatus();
       dbState = res.data;
-    } catch (e) {
-      dbErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
   async function runBackup() {
-    dbBusy = "backup";
-    backupMsg = "";
-    backupErr = "";
-    try {
+    await backupAct.run(async () => {
       await api.dbBackup();
       await loadDB();
-      backupMsg = "Backup created";
-    } catch (e) {
-      backupErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      dbBusy = "";
-      setTimeout(() => (backupMsg = ""), 3000);
-    }
+      backupAct.msg = "Backup created";
+    }, { clearMs: 3000, busy: setDBBusy("backup") });
   }
   async function opmlExportNow() {
-    dbBusy = "opml-export";
-    opmlExportMsg = "";
-    opmlExportErr = "";
-    try {
+    await opmlExportAct.run(async () => {
       await api.opmlExportNow();
       await loadDB();
-      opmlExportMsg = "Export created";
-    } catch (e) {
-      opmlExportErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      dbBusy = "";
-      setTimeout(() => (opmlExportMsg = ""), 3000);
-    }
+      opmlExportAct.msg = "Export created";
+    }, { clearMs: 3000, busy: setDBBusy("opml-export") });
   }
   function askDeleteBackup(name: string) {
     confirmReq = {
@@ -358,15 +334,15 @@
     };
   }
   async function deleteBackupFile(name: string) {
-    backupErr = "";
-    backupMsg = "";
+    backupAct.err = "";
+    backupAct.msg = "";
     try {
       await api.deleteBackup(name);
       await loadDB();
-      backupMsg = "Backup deleted";
-      setTimeout(() => (backupMsg = ""), 3000);
+      backupAct.msg = "Backup deleted";
+      setTimeout(() => (backupAct.msg = ""), 3000);
     } catch (e) {
-      backupErr = e instanceof ApiError ? e.message : String(e);
+      backupAct.err = errMessage(e);
     }
   }
   function askDeleteExport(name: string) {
@@ -379,21 +355,21 @@
     };
   }
   async function deleteExportFile(name: string) {
-    opmlExportErr = "";
-    opmlExportMsg = "";
+    opmlExportAct.err = "";
+    opmlExportAct.msg = "";
     try {
       await api.deleteExport(name);
       await loadDB();
-      opmlExportMsg = "Export deleted";
-      setTimeout(() => (opmlExportMsg = ""), 3000);
+      opmlExportAct.msg = "Export deleted";
+      setTimeout(() => (opmlExportAct.msg = ""), 3000);
     } catch (e) {
-      opmlExportErr = e instanceof ApiError ? e.message : String(e);
+      opmlExportAct.err = errMessage(e);
     }
   }
   function askCleanup() {
     confirmReq = {
       title: "Clean up old articles?",
-      message: `Permanently delete articles older than ${dbState?.cleanup_older_days ?? 90} days that aren't starred, in a board, or saved for later. The database file is compacted afterwards.`,
+      message: `Permanently delete articles older than ${dbState?.cleanup_older_days ?? 90} days that aren't starred, saved for later, in a board, tagged or shared. The database file is compacted afterwards.`,
       confirmLabel: "Clean up",
       destructive: true,
       run: () => runCleanup(),
@@ -401,45 +377,31 @@
   }
   async function runCleanup() {
     if (!dbState) return;
-    dbBusy = "cleanup";
-    dbMsg = "";
-    dbErr = "";
-    try {
-      const res = await api.dbCleanup(dbState.cleanup_older_days);
+    const days = dbState.cleanup_older_days;
+    await dbAct.run(async () => {
+      const res = await api.dbCleanup(days);
       const { articles_deleted, bytes_reclaimed } = res.data;
       const mib = (bytes_reclaimed / (1024 * 1024)).toFixed(1);
-      dbMsg = `Deleted ${articles_deleted} articles, reclaimed ${mib} MiB`;
+      dbAct.msg = `Deleted ${articles_deleted} articles, reclaimed ${mib} MiB`;
       await loadDB();
-    } catch (e) {
-      dbErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      dbBusy = "";
-      setTimeout(() => (dbMsg = ""), 5000);
-    }
+    }, { clearMs: 5000, busy: setDBBusy("cleanup") });
   }
   async function saveDBSchedule() {
     if (!dbState) return;
-    dbBusy = "schedule";
-    dbMsg = "";
-    dbErr = "";
-    try {
+    const s = dbState;
+    await dbAct.run(async () => {
       await api.dbSchedule({
-        backup_schedule: dbState.backup_schedule as "off" | "daily" | "weekly",
-        backup_keep_count: dbState.backup_keep_count,
-        backup_dir: dbState.backup_dir,
-        cleanup_schedule: dbState.cleanup_schedule as "off" | "weekly" | "monthly",
-        cleanup_older_days: dbState.cleanup_older_days,
-        opml_schedule: (dbState.opml_schedule || "off") as "off" | "weekly" | "monthly",
-        opml_export_dir: dbState.opml_export_dir,
-        opml_keep: dbState.opml_keep,
+        backup_schedule: s.backup_schedule as "off" | "daily" | "weekly",
+        backup_keep_count: s.backup_keep_count,
+        backup_dir: s.backup_dir,
+        cleanup_schedule: s.cleanup_schedule as "off" | "weekly" | "monthly",
+        cleanup_older_days: s.cleanup_older_days,
+        opml_schedule: (s.opml_schedule || "off") as "off" | "weekly" | "monthly",
+        opml_export_dir: s.opml_export_dir,
+        opml_keep: s.opml_keep,
       });
-      dbMsg = "Schedule saved";
-    } catch (e) {
-      dbErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      dbBusy = "";
-      setTimeout(() => (dbMsg = ""), 3000);
-    }
+      dbAct.msg = "Schedule saved";
+    }, { clearMs: 3000, busy: setDBBusy("schedule") });
   }
   function gibBytes(b: number): string {
     if (!b) return "—";
@@ -455,26 +417,16 @@
 
   // Branding admin state ----------------------------------------------
   let brandingDraft = $state({ name: "", page_title: "", favicon_url: "" });
-  let brandingMsg = $state("");
-  let brandingErr = $state("");
-  let brandingBusy = $state(false);
+  const brandingAct = new Action();
   function loadBrandingDraft() {
     brandingDraft = { name: $branding.name, page_title: $branding.page_title, favicon_url: $branding.favicon_url };
   }
   async function saveBranding() {
-    brandingBusy = true;
-    brandingMsg = "";
-    brandingErr = "";
-    try {
+    await brandingAct.run(async () => {
       await api.setBranding(brandingDraft);
       await refreshBranding();
-      brandingMsg = "Saved";
-    } catch (e) {
-      brandingErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      brandingBusy = false;
-      setTimeout(() => (brandingMsg = ""), 3000);
-    }
+      brandingAct.msg = "Saved";
+    }, { clearMs: 3000 });
   }
   async function resetBranding() {
     brandingDraft = { name: "", page_title: "", favicon_url: "" };
@@ -485,8 +437,8 @@
   // Starter pack state ------------------------------------------------
   let starterPacks = $state<StarterPack[]>([]);
   let starterBusy = $state<string>("");
-  let starterMsg = $state<string>("");
-  let starterErr = $state<string>("");
+  const starterAct = new Action();
+  const setStarterBusy = (slug: string) => (on: boolean) => (starterBusy = on ? slug : "");
 
   // A pack is "installed" when the user is subscribed to every feed in it;
   // the button label then flips from Add to Remove.
@@ -500,22 +452,19 @@
       const res = await api.listStarterPacks();
       starterPacks = res.data ?? [];
     } catch (e) {
-      starterErr = e instanceof ApiError ? e.message : String(e);
+      starterAct.err = errMessage(e);
     }
   }
 
   async function importStarter(slug: string) {
-    starterBusy = slug;
-    starterMsg = "";
-    starterErr = "";
-    try {
+    await starterAct.run(async () => {
       const res = await api.importStarterPack(slug);
       const r: StarterImportResult = res.data;
       const parts: string[] = [];
       if (r.feeds_added) parts.push(`${r.feeds_added} added`);
       if (r.already_had) parts.push(`${r.already_had} already subscribed`);
       if (r.failed_urls?.length) parts.push(`${r.failed_urls.length} failed`);
-      starterMsg = parts.join(" · ") || "Nothing to add";
+      starterAct.msg = parts.join(" · ") || "Nothing to add";
       await refreshSidebar();
       // Starter-pack ingest runs in detached goroutines; the first refresh
       // sees the new feeds but not yet the articles/summary-queue. Pull the
@@ -523,44 +472,31 @@
       await loadArticles($activeView);
       setTimeout(() => { void refreshSidebar(); }, 2000);
       await loadStarterPacks();
-    } catch (e) {
-      starterErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      starterBusy = "";
-      setTimeout(() => (starterMsg = ""), 4000);
-    }
+    }, { clearMs: 4000, busy: setStarterBusy(slug) });
   }
 
   async function removeStarter(slug: string) {
     if (!confirm("Unsubscribe from every feed in this pack? Feeds you have starred articles in are not deleted.")) {
       return;
     }
-    starterBusy = slug;
-    starterMsg = "";
-    starterErr = "";
-    try {
+    await starterAct.run(async () => {
       const res = await api.removeStarterPack(slug);
       const r = res.data;
       const parts: string[] = [];
       if (r.feeds_removed) parts.push(`${r.feeds_removed} removed`);
       if (r.not_subscribed) parts.push(`${r.not_subscribed} not subscribed`);
       if (r.category_removed) parts.push("folder cleared");
-      starterMsg = parts.join(" · ") || "Nothing to remove";
+      starterAct.msg = parts.join(" · ") || "Nothing to remove";
       await refreshSidebar();
       await loadStarterPacks();
-    } catch (e) {
-      starterErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      starterBusy = "";
-      setTimeout(() => (starterMsg = ""), 4000);
-    }
+    }, { clearMs: 4000, busy: setStarterBusy(slug) });
   }
 
   // LLM admin state ---------------------------------------------------
   let llm = $state<LLMStatus | null>(null);
-  let llmErr = $state<string>("");
-  let llmMsg = $state<string>("");
+  const llmAct = new Action();
   let llmBusy = $state<string>(""); // active action: "switch:<model>", "pull:<model>", etc.
+  const setLLMBusy = (key: string) => (on: boolean) => (llmBusy = on ? key : "");
   let pullInput = $state<string>("");
 
   // Backend selection (#200). backendKey is write-only in both directions: the
@@ -599,10 +535,7 @@
 
   async function saveBackend(clearKey = false) {
     if (DEMO) { notifyDemoBlocked(); return; }
-    backendBusy = true;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       await api.setLLMBackend({
         backend,
         base_url: backendBaseURL,
@@ -614,17 +547,12 @@
       // ResolveBackendSettings then falls back to EMBER_SUMMARY_API_KEY. When
       // one is set in the environment a key is still in force afterwards, and
       // api_key_set correctly stays true — the message must not claim otherwise.
-      llmMsg = clearKey ? "Stored key cleared — any EMBER_SUMMARY_API_KEY still applies" : "Saved";
+      llmAct.msg = clearKey ? "Stored key cleared — any EMBER_SUMMARY_API_KEY still applies" : "Saved";
       await loadLLM();
       // summaries_enabled reads back false while no usable backend is wired
       // up, so the Summaries card has to be refreshed alongside this one.
       await loadSummaryGrace();
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      backendBusy = false;
-      setTimeout(() => (llmMsg = ""), 3000);
-    }
+    }, { clearMs: 3000, busy: (on) => (backendBusy = on) });
   }
 
   // Summary grace window (admin). Lives in app_settings, not the LLM status
@@ -658,40 +586,24 @@
       summariesEnabled = res.data.summaries_enabled;
       summarizeMode = res.data.summarize_mode;
     } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
+      llmAct.err = errMessage(e);
     }
   }
   async function saveSummaryGrace() {
     if (DEMO) { notifyDemoBlocked(); return; }
-    summaryGraceBusy = true;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       const res = await api.setAdminSettings({ summary_grace_seconds: Number(summaryGrace) });
       summaryGrace = res.data.summary_grace_seconds;
-      llmMsg = "Saved";
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      summaryGraceBusy = false;
-      setTimeout(() => (llmMsg = ""), 3000);
-    }
+      llmAct.msg = "Saved";
+    }, { clearMs: 3000, busy: (on) => (summaryGraceBusy = on) });
   }
   async function saveSummaryTimeout() {
     if (DEMO) { notifyDemoBlocked(); return; }
-    summaryTimeoutBusy = true;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       const res = await api.setAdminSettings({ summary_timeout_seconds: Number(summaryTimeout) });
       summaryTimeout = res.data.summary_timeout_seconds;
-      llmMsg = "Saved";
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      summaryTimeoutBusy = false;
-      setTimeout(() => (llmMsg = ""), 3000);
-    }
+      llmAct.msg = "Saved";
+    }, { clearMs: 3000, busy: (on) => (summaryTimeoutBusy = on) });
   }
 
   // Summaries on/off (#198). Turning it off drains the pending queue
@@ -699,18 +611,11 @@
   // smartCounts after so the sidebar's "Summarizing N…" indicator moves.
   async function setSummaries(on: boolean) {
     if (DEMO) { notifyDemoBlocked(); return; }
-    summariesBusy = true;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       const res = await api.setAdminSettings({ summaries_enabled: on });
       summariesEnabled = res.data.summaries_enabled;
       await refreshSmartCounts();
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      summariesBusy = false;
-    }
+    }, { busy: (b) => (summariesBusy = b) });
   }
 
   // Server-wide summarization mode (#199). Switching to on-demand leaves
@@ -719,81 +624,48 @@
   // per-feed switch to "every article" is the one that backfills.
   async function setMode(mode: string) {
     if (DEMO) { notifyDemoBlocked(); return; }
-    summarizeModeBusy = true;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       const res = await api.setAdminSettings({ summarize_mode: mode });
       summarizeMode = res.data.summarize_mode;
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      summarizeModeBusy = false;
-    }
+    }, { busy: (on) => (summarizeModeBusy = on) });
   }
 
+  const setQueueBusy = (key: string) => (on: boolean) => (queueBusy = on ? key : "");
   async function drainQueue() {
     if (DEMO) { notifyDemoBlocked(); return; }
-    queueBusy = "drain";
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       const res = await api.drainSummaryQueue();
-      llmMsg = `Drained ${res.data.drained}`;
+      llmAct.msg = `Drained ${res.data.drained}`;
       await refreshSmartCounts();
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      queueBusy = "";
-      setTimeout(() => (llmMsg = ""), 3000);
-    }
+    }, { clearMs: 3000, busy: setQueueBusy("drain") });
   }
 
   async function requeue() {
     if (DEMO) { notifyDemoBlocked(); return; }
-    queueBusy = "requeue";
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       const res = await api.requeueSummaries();
-      llmMsg = `Requeued ${res.data.enqueued}`;
+      llmAct.msg = `Requeued ${res.data.enqueued}`;
       await refreshSmartCounts();
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      queueBusy = "";
-      setTimeout(() => (llmMsg = ""), 3000);
-    }
+    }, { clearMs: 3000, busy: setQueueBusy("requeue") });
   }
 
   async function loadLLM() {
-    llmErr = "";
-    try {
+    await llmAct.attempt(async () => {
       const res = await api.getLLMStatus();
       llm = res.data;
       syncBackendFromLLM();
       if (!pullInput && llm?.recommended?.model) {
         pullInput = llm.recommended.model;
       }
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
 
   async function switchModel(name: string) {
-    llmBusy = "switch:" + name;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       await api.setLLMModel(name);
-      llmMsg = `Now using ${name}`;
+      llmAct.msg = `Now using ${name}`;
       await loadLLM();
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      llmBusy = "";
-      setTimeout(() => (llmMsg = ""), 3000);
-    }
+    }, { clearMs: 3000, busy: setLLMBusy("switch:" + name) });
   }
 
   function askDeleteModel(name: string) {
@@ -807,19 +679,11 @@
   }
 
   async function deleteModel(name: string) {
-    llmBusy = "delete:" + name;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       await api.deleteLLMModel(name);
-      llmMsg = `Deleted ${name}`;
+      llmAct.msg = `Deleted ${name}`;
       await loadLLM();
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      llmBusy = "";
-      setTimeout(() => (llmMsg = ""), 3000);
-    }
+    }, { clearMs: 3000, busy: setLLMBusy("delete:" + name) });
   }
 
   // LLM tuning state. Edited locally; submitted via Save button.
@@ -837,14 +701,14 @@
   }
   async function saveTuning() {
     tuneBusy = true;
-    llmErr = "";
+    llmAct.err = "";
     tuneMsg = "";
     try {
       await api.setLLMOptions({ temperature: Number(tuneTemp) || 0, top_p: Number(tuneTopP) || 0, num_ctx: Number(tuneCtx) || 0 });
       tuneMsg = "Saved";
       await loadLLM();
     } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
+      llmAct.err = errMessage(e);
     } finally {
       tuneBusy = false;
       setTimeout(() => (tuneMsg = ""), 3000);
@@ -858,19 +722,11 @@
   async function pullModel() {
     const name = pullInput.trim();
     if (!name) return;
-    llmBusy = "pull:" + name;
-    llmMsg = "";
-    llmErr = "";
-    try {
+    await llmAct.run(async () => {
       await api.pullLLMModel(name);
-      llmMsg = `Pulled ${name}`;
+      llmAct.msg = `Pulled ${name}`;
       await loadLLM();
-    } catch (e) {
-      llmErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      llmBusy = "";
-      setTimeout(() => (llmMsg = ""), 4000);
-    }
+    }, { clearMs: 4000, busy: setLLMBusy("pull:" + name) });
   }
 
   function gib(bytes: number): string {
@@ -884,40 +740,35 @@
 
   // Email inbox state ------------------------------------------------
   let inbox = $state<EmailInbox | null>(null);
-  let inboxErr = $state("");
-  let inboxMsg = $state("");
-  let inboxBusy = $state(false);
+  const inboxAct = new Action();
   async function loadInbox() {
-    inboxErr = "";
-    try {
+    await inboxAct.attempt(async () => {
       const res = await api.getInbox();
       inbox = res.data ?? null;
-    } catch (e) {
-      inboxErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
   async function copyInboxAddress() {
     if (!inbox?.address) return;
     try {
       await navigator.clipboard.writeText(inbox.address);
-      inboxMsg = "Address copied to clipboard.";
-      setTimeout(() => (inboxMsg = ""), 2500);
+      inboxAct.msg = "Address copied to clipboard.";
+      setTimeout(() => (inboxAct.msg = ""), 2500);
     } catch (e) {
-      inboxErr = e instanceof Error ? e.message : String(e);
+      inboxAct.err = e instanceof Error ? e.message : String(e);
     }
   }
   async function onRotateInbox() {
-    inboxErr = "";
-    inboxBusy = true;
+    inboxAct.err = "";
+    inboxAct.busy = true;
     try {
       const res = await api.rotateInbox();
       inbox = res.data ?? inbox;
-      inboxMsg = "New address generated. Old address still works for 7 days.";
-      setTimeout(() => (inboxMsg = ""), 4000);
+      inboxAct.msg = "New address generated. Old address still works for 7 days.";
+      setTimeout(() => (inboxAct.msg = ""), 4000);
     } catch (e) {
-      inboxErr = e instanceof ApiError ? e.message : String(e);
+      inboxAct.err = errMessage(e);
     } finally {
-      inboxBusy = false;
+      inboxAct.busy = false;
     }
   }
 
@@ -936,7 +787,7 @@
       const res = await api.pushSubscriptions();
       pushSubs = res.data ?? [];
     } catch (e) {
-      pushErr = e instanceof ApiError ? e.message : String(e);
+      pushErr = errMessage(e);
     }
     pushHere = await pushSubscribedHere();
   }
@@ -982,7 +833,7 @@
       if (pushHere && id === storedPushSubID()) await disablePush();
       await loadPushSubs();
     } catch (e) {
-      pushErr = e instanceof ApiError ? e.message : String(e);
+      pushErr = errMessage(e);
     }
   }
   async function onSendTestPush() {
@@ -996,7 +847,7 @@
         await loadPushSubs();
       }
     } catch (e) {
-      pushErr = e instanceof ApiError ? e.message : String(e);
+      pushErr = errMessage(e);
     } finally {
       setTimeout(() => (pushMsg = ""), 3500);
     }
@@ -1009,13 +860,14 @@
   let passkeyMsg = $state("");
   let passkeyBusy = $state<string>(""); // "register" | "delete:<id>"
   let newPasskeyName = $state("");
+  let newPasskeyPassword = $state("");
   async function loadPasskeys() {
     passkeyErr = "";
     try {
       const res = await api.listPasskeys();
       passkeys = res.data ?? [];
     } catch (e) {
-      passkeyErr = e instanceof ApiError ? e.message : String(e);
+      passkeyErr = errMessage(e);
     }
   }
   // Admin-only: require user verification (PIN/biometric) at passkey sign-in.
@@ -1026,7 +878,7 @@
       const res = await api.getAdminSettings();
       passkeyRequireUV = res.data.passkey_require_uv;
     } catch (e) {
-      passkeyErr = e instanceof ApiError ? e.message : String(e);
+      passkeyErr = errMessage(e);
     }
   }
   async function savePasskeyUV(on: boolean) {
@@ -1039,7 +891,7 @@
       passkeyRequireUV = res.data.passkey_require_uv;
       passkeyMsg = "Saved";
     } catch (e) {
-      passkeyErr = e instanceof ApiError ? e.message : String(e);
+      passkeyErr = errMessage(e);
       passkeyRequireUV = !on; // roll the switch back to the server's reality
     } finally {
       passkeyUVBusy = false;
@@ -1048,11 +900,16 @@
   }
   async function addPasskey() {
     if (DEMO) { notifyDemoBlocked(); return; }
-    passkeyBusy = "register";
     passkeyErr = "";
     passkeyMsg = "";
+    if (!newPasskeyPassword) {
+      passkeyErr = "Enter your current password to register a passkey.";
+      return;
+    }
+    passkeyBusy = "register";
     try {
-      const begin = await api.passkeyRegisterBegin();
+      const begin = await api.passkeyRegisterBegin(newPasskeyPassword);
+      newPasskeyPassword = "";
       const cred = await createPasskey(begin.data.options as any);
       const name = newPasskeyName.trim() || "Passkey";
       await api.passkeyRegisterFinish(begin.data.session_id, name, cred);
@@ -1084,7 +941,7 @@
       await api.deletePasskey(id);
       await loadPasskeys();
     } catch (e) {
-      passkeyErr = e instanceof ApiError ? e.message : String(e);
+      passkeyErr = errMessage(e);
     } finally {
       passkeyBusy = "";
     }
@@ -1112,33 +969,20 @@
   // Admin session TTL ------------------------------------------------
   let sessionTTL = $state<{ ttl_seconds: number; source: "admin" | "default" } | null>(null);
   let sessionTTLDraft = $state(86400); // 24h default
-  let sessionMsg = $state("");
-  let sessionErr = $state("");
-  let sessionBusy = $state(false);
+  const sessionAct = new Action();
   async function loadSessionTTL() {
-    sessionErr = "";
-    try {
+    await sessionAct.attempt(async () => {
       const res = await api.getSessionTTL();
       sessionTTL = res.data;
       sessionTTLDraft = res.data.ttl_seconds;
-    } catch (e) {
-      sessionErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
   async function saveSessionTTL() {
-    sessionBusy = true;
-    sessionMsg = "";
-    sessionErr = "";
-    try {
+    await sessionAct.run(async () => {
       const res = await api.setSessionTTL(sessionTTLDraft);
       sessionTTL = res.data;
-      sessionMsg = "Saved";
-    } catch (e) {
-      sessionErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      sessionBusy = false;
-      setTimeout(() => (sessionMsg = ""), 3000);
-    }
+      sessionAct.msg = "Saved";
+    }, { clearMs: 3000 });
   }
   // Presets cover the common cases; admins who want odd values can edit
   // the number input directly. Lower bound matches the server's
@@ -1197,12 +1041,9 @@
     window_hours_ceil: 168,
     update_check_enabled: true,
   });
-  let feedBusy = $state(false);
-  let feedMsg = $state("");
-  let feedErr = $state("");
+  const feedAct = new Action();
   async function loadFeedSettings() {
-    feedErr = "";
-    try {
+    await feedAct.attempt(async () => {
       const res = await api.getAdminSettings();
       feedSettings.poll_min_interval_seconds = res.data.poll_min_interval_seconds;
       feedSettings.reading_window_hours = res.data.reading_window_hours;
@@ -1210,15 +1051,10 @@
       feedSettings.window_hours_floor = res.data.window_hours_floor;
       feedSettings.window_hours_ceil = res.data.window_hours_ceil;
       feedSettings.update_check_enabled = res.data.update_check_enabled;
-    } catch (e) {
-      feedErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
   async function saveFeedSettings() {
-    feedBusy = true;
-    feedMsg = "";
-    feedErr = "";
-    try {
+    await feedAct.run(async () => {
       const res = await api.setAdminSettings({
         poll_min_interval_seconds: Number(feedSettings.poll_min_interval_seconds) || 1800,
         reading_window_hours: Number(feedSettings.reading_window_hours) || 24,
@@ -1229,23 +1065,16 @@
       feedSettings.reading_window_hours = res.data.reading_window_hours;
       feedSettings.search_window_hours = res.data.search_window_hours;
       feedSettings.update_check_enabled = res.data.update_check_enabled;
-      feedMsg = "Saved";
-    } catch (e) {
-      feedErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      feedBusy = false;
-    }
+      feedAct.msg = "Saved";
+    });
   }
   let emailLoaded = $state<import("../lib/api").AdminSettings | null>(null);
-  let emailBusy = $state(false);
-  let emailMsg = $state("");
-  let emailErr = $state("");
+  const emailAct = new Action();
   let testRecipient = $state("");
   let testBusy = $state(false);
 
   async function loadEmailSettings() {
-    emailErr = "";
-    try {
+    await emailAct.attempt(async () => {
       const res = await api.getAdminSettings();
       emailLoaded = res.data;
       emailDraft = {
@@ -1258,15 +1087,10 @@
         starttls: res.data.smtp.starttls,
         initial_backlog_hours: res.data.initial_backlog_hours,
       };
-    } catch (e) {
-      emailErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
   async function saveEmailSettings() {
-    emailBusy = true;
-    emailMsg = "";
-    emailErr = "";
-    try {
+    await emailAct.run(async () => {
       const patch: import("../lib/api").AdminSettingsPatch = {
         smtp: {
           host: emailDraft.host.trim(),
@@ -1289,88 +1113,61 @@
       emailLoaded = res.data;
       emailDraft.password = "";
       emailDraft.clear_password = false;
-      emailMsg = "Saved";
-    } catch (e) {
-      emailErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      emailBusy = false;
-      setTimeout(() => (emailMsg = ""), 3000);
-    }
+      emailAct.msg = "Saved";
+    }, { clearMs: 3000 });
   }
   async function sendTestEmail() {
-    testBusy = true;
-    emailMsg = "";
-    emailErr = "";
-    try {
+    await emailAct.run(async () => {
       const res = await api.testEmail(testRecipient.trim() || undefined);
-      emailMsg = `Test sent to ${res.data.sent_to}`;
-    } catch (e) {
-      emailErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      testBusy = false;
-      setTimeout(() => (emailMsg = ""), 4000);
-    }
+      emailAct.msg = `Test sent to ${res.data.sent_to}`;
+    }, { clearMs: 4000, busy: (on) => (testBusy = on) });
   }
 
   // Password change state.
   let oldPassword = $state("");
   let newPassword = $state("");
   let confirmPassword = $state("");
-  let pwBusy = $state(false);
-  let pwMsg = $state("");
-  let pwError = $state("");
+  const pwAct = new Action();
 
   async function changePassword() {
-    pwMsg = "";
-    pwError = "";
+    pwAct.msg = "";
+    pwAct.err = "";
     if (newPassword !== confirmPassword) {
-      pwError = "passwords do not match";
+      pwAct.err = "passwords do not match";
       return;
     }
     if (newPassword.length < 8) {
-      pwError = "new password must be at least 8 characters";
+      pwAct.err = "new password must be at least 8 characters";
       return;
     }
-    pwBusy = true;
-    try {
+    await pwAct.run(async () => {
       await api.changePassword(oldPassword, newPassword);
-      pwMsg = "Password changed.";
+      // The server rotated the Fever key too; pull the new one for Mobile.
+      await refreshMe();
+      pwAct.msg = "Password changed. Your Fever API key was rotated; update your mobile apps.";
       oldPassword = "";
       newPassword = "";
       confirmPassword = "";
-    } catch (e) {
-      pwError = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      pwBusy = false;
-      setTimeout(() => (pwMsg = ""), 4000);
-    }
+    }, { clearMs: 4000 });
   }
 
   // --- Profile email (self-service) ---------------------------------------
   let profileEmail = $state($user?.email ?? "");
   let profileEmailPassword = $state("");
-  let profileEmailBusy = $state(false);
-  let profileEmailMsg = $state("");
-  let profileEmailErr = $state("");
+  const profileEmailAct = new Action();
   async function saveProfileEmail() {
-    profileEmailMsg = "";
-    profileEmailErr = "";
+    profileEmailAct.msg = "";
+    profileEmailAct.err = "";
     if (!profileEmailPassword) {
-      profileEmailErr = "Enter your current password to change your email.";
+      profileEmailAct.err = "Enter your current password to change your email.";
       return;
     }
-    profileEmailBusy = true;
-    try {
+    await profileEmailAct.run(async () => {
       await api.updateEmail(profileEmail.trim(), profileEmailPassword);
       profileEmailPassword = "";
       await refreshMe();
-      profileEmailMsg = "Email saved.";
-    } catch (e) {
-      profileEmailErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      profileEmailBusy = false;
-      setTimeout(() => (profileEmailMsg = ""), 4000);
-    }
+      profileEmailAct.msg = "Email saved.";
+    }, { clearMs: 4000 });
   }
 
   // Persist theme + density to localStorage so they survive reload.
@@ -1383,6 +1180,24 @@
   function copyKey() {
     if (!$feverAPIKey) return;
     navigator.clipboard?.writeText($feverAPIKey).catch(() => {});
+  }
+
+  let feverRotatePassword = $state("");
+  const feverRotateAct = new Action();
+  async function rotateFeverKey() {
+    if (DEMO) { notifyDemoBlocked(); return; }
+    feverRotateAct.msg = "";
+    feverRotateAct.err = "";
+    if (!feverRotatePassword) {
+      feverRotateAct.err = "Enter your current password to rotate the key.";
+      return;
+    }
+    await feverRotateAct.run(async () => {
+      const res = await api.rotateFeverKey(feverRotatePassword);
+      feverAPIKey.set(res.data.fever_api_key);
+      feverRotatePassword = "";
+      feverRotateAct.msg = "Key rotated. Update your mobile apps with the new key.";
+    }, { clearMs: 4000 });
   }
 
   const feverURL = $derived(typeof location !== "undefined" ? `${location.origin}/fever` : "");
@@ -1400,8 +1215,7 @@
     created_at: number;
   };
   let usersList = $state<UserRow[]>([]);
-  let usersErr = $state("");
-  let usersMsg = $state("");
+  const usersAct = new Action();
   let usersBusy = $state<string>(""); // active row action key, e.g. "admin:5" or "delete:5"
   let newUsername = $state("");
   let newUserEmail = $state("");
@@ -1409,23 +1223,17 @@
   let newUserIsAdmin = $state(false);
 
   async function loadUsers() {
-    usersErr = "";
-    try {
+    await usersAct.attempt(async () => {
       const res = await api.listUsers();
       usersList = (res.data ?? []) as UserRow[];
-    } catch (e) {
-      usersErr = e instanceof ApiError ? e.message : String(e);
-    }
+    });
   }
   async function createNewUser() {
     if (!newUsername.trim() || !newUserPassword.trim()) {
-      usersErr = "username and password required";
+      usersAct.err = "username and password required";
       return;
     }
-    usersBusy = "create";
-    usersErr = "";
-    usersMsg = "";
-    try {
+    await usersAct.run(async () => {
       await api.createUser({
         username: newUsername.trim(),
         email: newUserEmail.trim() || undefined,
@@ -1437,25 +1245,20 @@
       newUserPassword = "";
       newUserIsAdmin = false;
       await loadUsers();
-      usersMsg = "User created";
-    } catch (e) {
-      usersErr = e instanceof ApiError ? e.message : String(e);
-    } finally {
-      usersBusy = "";
-      setTimeout(() => (usersMsg = ""), 3000);
-    }
+      usersAct.msg = "User created";
+    }, { clearMs: 3000, busy: (on) => (usersBusy = on ? "create" : "") });
   }
   async function toggleAdmin(u: UserRow) {
     const next = !u.is_admin;
     usersBusy = `admin:${u.id}`;
-    usersErr = "";
+    usersAct.err = "";
     try {
       await api.updateUser(u.id, { is_admin: next });
       // Optimistic local update — refresh would also fix it but this
       // makes the toggle feel instant.
       usersList = usersList.map((x) => (x.id === u.id ? { ...x, is_admin: next } : x));
     } catch (e) {
-      usersErr = e instanceof ApiError ? e.message : String(e);
+      usersAct.err = errMessage(e);
     } finally {
       usersBusy = "";
     }
@@ -1471,12 +1274,12 @@
   }
   async function deleteUserById(id: number) {
     usersBusy = `delete:${id}`;
-    usersErr = "";
+    usersAct.err = "";
     try {
       await api.deleteUser(id);
       await loadUsers();
     } catch (e) {
-      usersErr = e instanceof ApiError ? e.message : String(e);
+      usersAct.err = errMessage(e);
     } finally {
       usersBusy = "";
     }
@@ -1488,6 +1291,12 @@
     onClose();
   }
 </script>
+
+<!-- Label + optional hint for the left side of a .pref-row. Hints with inline
+     markup (<strong>, <code>, links) are written out by hand instead. -->
+{#snippet prefText(label: string, hint?: string)}
+  <div><div class="pref-label">{label}</div>{#if hint}<div class="pref-hint">{hint}</div>{/if}</div>
+{/snippet}
 
 <div
   class="backdrop"
@@ -1512,51 +1321,26 @@
 
     <div class="layout" data-view={isMobile ? (sectionPicked ? "detail" : "list") : "split"}>
       <nav class="nav" aria-label="Settings sections">
-        <div class="nav-group">
-          <div class="nav-label">Account</div>
-          <button class:active={section === "profile"} on:click={() => pickSection("profile")} data-testid="settings-profile"><span class="nav-ic">{@html NAV_ICONS.profile}</span>Profile</button>
-          <button class:active={section === "passkeys"} on:click={() => pickSection("passkeys")} data-testid="settings-passkeys"><span class="nav-ic">{@html NAV_ICONS.passkeys}</span>Passkeys</button>
-          <button class:active={section === "notifications"} on:click={() => pickSection("notifications")} data-testid="settings-notifications"><span class="nav-ic">{@html NAV_ICONS.notifications}</span>Notifications</button>
-          <button class:active={section === "inbox"} on:click={() => pickSection("inbox")} data-testid="settings-inbox"><span class="nav-ic">{@html NAV_ICONS.inbox}</span>Email inbox</button>
-        </div>
-        <div class="nav-group">
-          <div class="nav-label">Reading</div>
-          <button class:active={section === "preferences"} on:click={() => pickSection("preferences")} data-testid="settings-preferences"><span class="nav-ic">{@html NAV_ICONS.preferences}</span>Preferences</button>
-          <button class:active={section === "filters"} on:click={() => pickSection("filters")} data-testid="settings-filters"><span class="nav-ic">{@html NAV_ICONS.filters}</span>Filters</button>
-          {#if $user?.is_admin}
-            <button class:active={section === "feeds"} on:click={() => pickSection("feeds")} data-testid="settings-feeds"><span class="nav-ic nav-ic-admin">{@html NAV_ICONS.feeds}</span>Feeds</button>
+        {#each NAV as group (group.label)}
+          {#if !group.admin || $user?.is_admin}
+            <div class="nav-group">
+              <div class="nav-label">{group.label}</div>
+              {#each group.items as item (item.id)}
+                {#if !item.admin || $user?.is_admin}
+                  <button class:active={section === item.id} on:click={() => pickSection(item.id)} data-testid="settings-{item.id}"><span class="nav-ic" class:nav-ic-admin={item.admin}>{@html NAV_ICONS[item.id]}</span>{item.label}</button>
+                {/if}
+              {/each}
+            </div>
           {/if}
-          <button class:active={section === "digest"} on:click={() => pickSection("digest")} data-testid="settings-digest"><span class="nav-ic">{@html NAV_ICONS.digest}</span>Daily digest</button>
-          <button class:active={section === "stats"} on:click={() => pickSection("stats")} data-testid="settings-stats"><span class="nav-ic">{@html NAV_ICONS.stats}</span>Reading stats</button>
-          <button class:active={section === "mobile"} on:click={() => pickSection("mobile")} data-testid="settings-mobile"><span class="nav-ic">{@html NAV_ICONS.mobile}</span>Mobile clients</button>
-        </div>
-        <div class="nav-group">
-          <div class="nav-label">Import &amp; Data</div>
-          <button class:active={section === "import"} on:click={() => pickSection("import")} data-testid="settings-import"><span class="nav-ic">{@html NAV_ICONS.import}</span>Import &amp; migrate</button>
-          <button class:active={section === "starter"} on:click={() => pickSection("starter")} data-testid="settings-starter"><span class="nav-ic">{@html NAV_ICONS.starter}</span>Starter packs</button>
-        </div>
-
-        {#if $user?.is_admin}
-          <div class="nav-group">
-            <div class="nav-label">Administration</div>
-            <button class:active={section === "llm"} on:click={() => pickSection("llm")} data-testid="settings-llm"><span class="nav-ic nav-ic-admin">{@html NAV_ICONS.llm}</span>Language model</button>
-            <button class:active={section === "branding"} on:click={() => pickSection("branding")} data-testid="settings-branding"><span class="nav-ic nav-ic-admin">{@html NAV_ICONS.branding}</span>Branding</button>
-            <button class:active={section === "database"} on:click={() => pickSection("database")} data-testid="settings-database"><span class="nav-ic nav-ic-admin">{@html NAV_ICONS.database}</span>Database</button>
-            <button class:active={section === "session"} on:click={() => pickSection("session")} data-testid="settings-session"><span class="nav-ic nav-ic-admin">{@html NAV_ICONS.session}</span>Sessions</button>
-            <button class:active={section === "email"} on:click={() => pickSection("email")} data-testid="settings-email"><span class="nav-ic nav-ic-admin">{@html NAV_ICONS.email}</span>Email / SMTP</button>
-            <button class:active={section === "users"} on:click={() => pickSection("users")} data-testid="settings-users"><span class="nav-ic nav-ic-admin">{@html NAV_ICONS.users}</span>Users</button>
-          </div>
-        {/if}
-        <div class="nav-group">
-          <div class="nav-label">System</div>
-          <button class:active={section === "about"} on:click={() => pickSection("about")} data-testid="settings-about"><span class="nav-ic">{@html NAV_ICONS.about}</span>About</button>
-        </div>
+        {/each}
       </nav>
 
       <div class="content">
+        {#if activeNav && (!activeNav.item.admin || $user?.is_admin)}
+          <div class="eyebrow">{activeNav.group.eyebrow ?? activeNav.group.label}</div>
+          <h3>{activeNav.item.label}</h3>
+        {/if}
         {#if section === "profile"}
-          <div class="eyebrow">Account</div>
-          <h3>Profile</h3>
           <p class="hint">Your account on this server — set your email, manage your password.</p>
           <div class="identity">
             <div class="avatar">{($user?.username ?? "?").slice(0, 1).toUpperCase()}</div>
@@ -1568,48 +1352,46 @@
           <div class="card">
             <div class="card-head"><h4>Account details</h4></div>
             <label class="pref-row">
-              <div><div class="pref-label">Email address</div><div class="pref-hint">Used for the daily digest and account contact. Leave blank to clear.</div></div>
+              {@render prefText("Email address", "Used for the daily digest and account contact. Leave blank to clear.")}
               <input class="row-input" type="email" bind:value={profileEmail} placeholder="you@example.com" data-testid="profile-email" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">Current password</div><div class="pref-hint">Required to change your email.</div></div>
+              {@render prefText("Current password", "Required to change your email.")}
               <input class="row-input" type="password" bind:value={profileEmailPassword} autocomplete="current-password" placeholder="••••••••" data-testid="profile-email-password" />
             </label>
-            {#if profileEmailErr}<p class="error" data-testid="profile-email-err">{profileEmailErr}</p>{/if}
-            {#if profileEmailMsg}<p class="ok" data-testid="profile-email-msg">{profileEmailMsg}</p>{/if}
+            {#if profileEmailAct.err}<p class="error" data-testid="profile-email-err">{profileEmailAct.err}</p>{/if}
+            {#if profileEmailAct.msg}<p class="ok" data-testid="profile-email-msg">{profileEmailAct.msg}</p>{/if}
             <div class="actions">
-              <button on:click={saveProfileEmail} disabled={profileEmailBusy} data-testid="profile-email-save">
-                {profileEmailBusy ? "Saving…" : "Save email"}
+              <button on:click={saveProfileEmail} disabled={profileEmailAct.busy} data-testid="profile-email-save">
+                {profileEmailAct.busy ? "Saving…" : "Save email"}
               </button>
             </div>
           </div>
           <div class="card">
             <div class="card-head"><h4>Change password</h4></div>
-            {#if pwError}<p class="error" data-testid="pw-error">{pwError}</p>{/if}
-            {#if pwMsg}<p class="ok" data-testid="pw-msg">{pwMsg}</p>{/if}
+            {#if pwAct.err}<p class="error" data-testid="pw-error">{pwAct.err}</p>{/if}
+            {#if pwAct.msg}<p class="ok" data-testid="pw-msg">{pwAct.msg}</p>{/if}
             <label class="pref-row">
-              <div><div class="pref-label">Current password</div></div>
+              {@render prefText("Current password")}
               <input class="row-input" type="password" bind:value={oldPassword} autocomplete="current-password" data-testid="pw-old" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">New password</div><div class="pref-hint">At least 8 characters.</div></div>
+              {@render prefText("New password", "At least 8 characters.")}
               <input class="row-input" type="password" bind:value={newPassword} autocomplete="new-password" data-testid="pw-new" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">Confirm new password</div></div>
+              {@render prefText("Confirm new password")}
               <input class="row-input" type="password" bind:value={confirmPassword} autocomplete="new-password" />
             </label>
             <div class="actions">
-              <button on:click={changePassword} disabled={pwBusy || !oldPassword || !newPassword} data-testid="pw-submit">
-                {pwBusy ? "Saving…" : "Change password"}
+              <button on:click={changePassword} disabled={pwAct.busy || !oldPassword || !newPassword} data-testid="pw-submit">
+                {pwAct.busy ? "Saving…" : "Change password"}
               </button>
             </div>
           </div>
         {/if}
 
         {#if section === "passkeys"}
-          <div class="eyebrow">Account</div>
-          <h3>Passkeys</h3>
           {#if !canPasskey}
             <p class="hint">Your browser doesn't support passkeys.</p>
           {:else}
@@ -1621,8 +1403,12 @@
             <div class="card">
               <div class="card-head"><h4>Add a passkey</h4></div>
               <label class="pref-row">
-                <div><div class="pref-label">Device name</div><div class="pref-hint">Something you'll recognize at sign-in.</div></div>
+                {@render prefText("Device name", "Something you'll recognize at sign-in.")}
                 <input class="row-input" type="text" bind:value={newPasskeyName} placeholder="e.g. MacBook Touch ID" maxlength="60" />
+              </label>
+              <label class="pref-row">
+                {@render prefText("Current password", "Required to add a sign-in method.")}
+                <input class="row-input" type="password" bind:value={newPasskeyPassword} autocomplete="current-password" data-testid="passkey-register-password" />
               </label>
               <div class="actions">
                 <button
@@ -1669,10 +1455,7 @@
               <div class="card">
                 <div class="card-head"><h4>Security</h4></div>
                 <label class="pref-row">
-                  <div>
-                    <div class="pref-label">Require device verification</div>
-                    <div class="pref-hint">Passkey sign-in must be confirmed with a PIN, fingerprint, or face scan, making it two factors rather than possession alone. Only turn this on once every registered passkey can verify — a security key with no PIN set will stop working and need re-registering. Phones and laptops always verify.</div>
-                  </div>
+                  {@render prefText("Require device verification", "Passkey sign-in must be confirmed with a PIN, fingerprint, or face scan, making it two factors rather than possession alone. Only turn this on once every registered passkey can verify — a security key with no PIN set will stop working and need re-registering. Phones and laptops always verify.")}
                   <span class="switch">
                     <input type="checkbox" checked={passkeyRequireUV} disabled={passkeyUVBusy}
                       on:change={(e) => savePasskeyUV(e.currentTarget.checked)}
@@ -1686,8 +1469,6 @@
         {/if}
 
         {#if section === "inbox"}
-          <div class="eyebrow">Account</div>
-          <h3>Email inbox</h3>
           <p class="hint">
             A private address that turns any newsletter into a feed —
             Substack, Beehiiv, anything without RSS.
@@ -1705,18 +1486,15 @@
             <div class="card">
               <div class="card-head"><h4>Your address</h4></div>
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Newsletter address</div>
-                  <div class="pref-hint">Mail sent here lands in your “Newsletters” feed within seconds.</div>
-                </div>
+                {@render prefText("Newsletter address", "Mail sent here lands in your “Newsletters” feed within seconds.")}
                 <code class="mono-addr" data-testid="inbox-address">{inbox.address}</code>
               </div>
-              {#if inboxErr}<p class="error" data-testid="inbox-err">{inboxErr}</p>{/if}
-              {#if inboxMsg}<p class="ok" data-testid="inbox-msg">{inboxMsg}</p>{/if}
+              {#if inboxAct.err}<p class="error" data-testid="inbox-err">{inboxAct.err}</p>{/if}
+              {#if inboxAct.msg}<p class="ok" data-testid="inbox-msg">{inboxAct.msg}</p>{/if}
               <div class="actions">
                 <button on:click={copyInboxAddress} data-testid="inbox-copy">Copy address</button>
-                <button class="ghost" on:click={onRotateInbox} disabled={inboxBusy} data-testid="inbox-rotate">
-                  {inboxBusy ? "Rotating…" : "Rotate address"}
+                <button class="ghost" on:click={onRotateInbox} disabled={inboxAct.busy} data-testid="inbox-rotate">
+                  {inboxAct.busy ? "Rotating…" : "Rotate address"}
                 </button>
               </div>
             </div>
@@ -1730,8 +1508,6 @@
         {/if}
 
         {#if section === "notifications"}
-          <div class="eyebrow">Account</div>
-          <h3>Notifications</h3>
           <p class="hint">
             Web Push reminders delivered to your browser or installed app,
             even when Ember is closed.
@@ -1762,10 +1538,7 @@
                 {/if}
               </div>
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Test it</div>
-                  <div class="pref-hint">Send a sample notification to every enabled device.</div>
-                </div>
+                {@render prefText("Test it", "Send a sample notification to every enabled device.")}
                 <button class="ghost" on:click={onSendTestPush} disabled={pushSubs.length === 0} data-testid="push-test">
                   Send test
                 </button>
@@ -1796,16 +1569,11 @@
         {/if}
 
         {#if section === "preferences"}
-          <div class="eyebrow">Reading</div>
-          <h3>Preferences</h3>
           <p class="hint">How Ember looks and reads, stored locally on this device.</p>
           <div class="card">
           <div class="card-head"><h4>Appearance</h4></div>
           <div class="pref-row">
-            <div>
-              <div class="pref-label">Theme</div>
-              <div class="pref-hint">Auto matches your OS light/dark setting. Stored locally per-user.</div>
-            </div>
+            {@render prefText("Theme", "Auto matches your OS light/dark setting. Stored locally per-user.")}
             <div class="theme-grid">
               {#each THEMES as t (t.value)}
                 <button
@@ -1828,10 +1596,7 @@
           </div>
           {#if $theme === "custom"}
             <div class="pref-row custom-editor">
-              <div>
-                <div class="pref-label">Custom palette</div>
-                <div class="pref-hint">Pick four colors — the rest of the palette is derived automatically.</div>
-              </div>
+              {@render prefText("Custom palette", "Pick four colors — the rest of the palette is derived automatically.")}
               <div class="color-pickers">
                 <label>
                   <span>Background</span>
@@ -1857,10 +1622,7 @@
           <div class="card">
           <div class="card-head"><h4>Reading</h4></div>
           <div class="pref-row">
-            <div>
-              <div class="pref-label">Article density</div>
-              <div class="pref-hint">Cards have excerpts and actions. Compact shows just titles.</div>
-            </div>
+            {@render prefText("Article density", "Cards have excerpts and actions. Compact shows just titles.")}
             <div class="seg">
               <button class:on={$density === "card"} on:click={() => density.set("card")}>Cards</button>
               <button class:on={$density === "compact"} on:click={() => density.set("compact")}>Compact</button>
@@ -1880,51 +1642,53 @@
         {/if}
 
         {#if section === "mobile"}
-          <div class="eyebrow">Reading</div>
-          <h3>Mobile clients</h3>
           <p class="hint">
             Connect Reeder, FeedMe, or any Fever-compatible app with the URL and key below.
           </p>
           <div class="card">
             <label class="pref-row">
-              <div><div class="pref-label">Fever URL</div></div>
+              {@render prefText("Fever URL")}
               <input class="row-input" type="text" value={feverURL} readonly />
             </label>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">API key</div>
-                <div class="pref-hint">Derived from your account — change your username if it leaks.</div>
-              </div>
+              {@render prefText("API key", "Rotate it if it leaks. Changing your password also rotates it.")}
               <input class="row-input" type="text" value={$feverAPIKey} readonly data-testid="fever-key" />
             </label>
             <div class="actions">
               <button on:click={copyKey} class="ghost">Copy key</button>
             </div>
           </div>
+          <div class="card">
+            <div class="card-head"><h4>Rotate API key</h4></div>
+            {#if feverRotateAct.err}<p class="error" data-testid="fever-rotate-error">{feverRotateAct.err}</p>{/if}
+            {#if feverRotateAct.msg}<p class="ok" data-testid="fever-rotate-msg">{feverRotateAct.msg}</p>{/if}
+            <label class="pref-row">
+              {@render prefText("Current password", "The old key stops working immediately.")}
+              <input class="row-input" type="password" bind:value={feverRotatePassword} autocomplete="current-password" data-testid="fever-rotate-password" />
+            </label>
+            <div class="actions">
+              <button on:click={rotateFeverKey} disabled={feverRotateAct.busy || !feverRotatePassword} data-testid="fever-rotate">
+                {feverRotateAct.busy ? "Rotating…" : "Rotate key"}
+              </button>
+            </div>
+          </div>
         {/if}
 
         {#if section === "filters"}
-          <div class="eyebrow">Reading</div>
-          <h3>Filters</h3>
           <p class="hint">
             Rules applied to new articles as they arrive — tag, star, hide, or file into a board.
           </p>
           <div class="card">
             <div class="pref-row">
-              <div>
-                <div class="pref-label">Rule engine</div>
-                <div class="pref-hint">Open the editor to add, reorder, disable, or delete filters.</div>
-              </div>
+              {@render prefText("Rule engine", "Open the editor to add, reorder, disable, or delete filters.")}
               <button class="pack-btn" on:click={() => (showFilters = true)} data-testid="open-filters">Open filter editor</button>
             </div>
           </div>
         {/if}
 
         {#if section === "stats"}
-          <div class="eyebrow">Reading</div>
-          <h3>Reading stats</h3>
           <p class="hint">Your activity over the last 30 days.</p>
-          {#if statsErr}<p class="error">{statsErr}</p>{/if}
+          {#if statsAct.err}<p class="error">{statsAct.err}</p>{/if}
           {#if !statsData}
             <p class="muted">Loading…</p>
           {:else}
@@ -1972,20 +1736,15 @@
         {/if}
 
         {#if section === "digest"}
-          <div class="eyebrow">Reading</div>
-          <h3>Daily digest</h3>
           <p class="hint">One email a day with the articles in your chosen view. Requires server SMTP.</p>
-          {#if digestErr}<p class="error" data-testid="digest-err">{digestErr}</p>{/if}
-          {#if digestMsg}<p class="ok" data-testid="digest-msg">{digestMsg}</p>{/if}
+          {#if digestAct.err}<p class="error" data-testid="digest-err">{digestAct.err}</p>{/if}
+          {#if digestAct.msg}<p class="ok" data-testid="digest-msg">{digestAct.msg}</p>{/if}
           {#if !digest}
             <p class="muted">Loading…</p>
           {:else}
             <div class="card">
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Daily digest</div>
-                  <div class="pref-hint">Sends one email per day; skipped silently when nothing new matches.</div>
-                </div>
+                {@render prefText("Daily digest", "Sends one email per day; skipped silently when nothing new matches.")}
                 <div class="seg">
                   <button class:on={digest.enabled} on:click={() => (digest!.enabled = true)} data-testid="digest-on">On</button>
                   <button class:on={!digest.enabled} on:click={() => (digest!.enabled = false)} data-testid="digest-off">Off</button>
@@ -1993,10 +1752,7 @@
               </div>
 
               <label class="pref-row">
-                <div>
-                  <div class="pref-label">View</div>
-                  <div class="pref-hint">Which articles to include.</div>
-                </div>
+                {@render prefText("View", "Which articles to include.")}
                 <select class="row-input" bind:value={digest.view_value} on:change={() => (digest!.view_kind = "smart")} data-testid="digest-view">
                   <option value="fresh">Fresh (last 24h)</option>
                   <option value="today">Today</option>
@@ -2007,10 +1763,7 @@
               </label>
 
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Send time (UTC)</div>
-                  <div class="pref-hint">24-hour clock.</div>
-                </div>
+                {@render prefText("Send time (UTC)", "24-hour clock.")}
                 <div class="row-ctl">
                   <input class="row-input num" type="number" min="0" max="23" bind:value={digest.hour_utc} data-testid="digest-hour" aria-label="Hour (UTC)" />
                   <span aria-hidden="true">:</span>
@@ -2019,16 +1772,13 @@
               </div>
 
               <label class="pref-row">
-                <div>
-                  <div class="pref-label">Email override</div>
-                  <div class="pref-hint">Defaults to your account email.</div>
-                </div>
+                {@render prefText("Email override", "Defaults to your account email.")}
                 <input class="row-input" type="email" bind:value={digest.email_override} placeholder="optional" data-testid="digest-email" />
               </label>
 
               <div class="actions">
-                <button on:click={saveDigest} disabled={digestBusy} data-testid="digest-save">
-                  {digestBusy ? "Saving…" : "Save"}
+                <button on:click={saveDigest} disabled={digestAct.busy} data-testid="digest-save">
+                  {digestAct.busy ? "Saving…" : "Save"}
                 </button>
               </div>
             </div>
@@ -2036,8 +1786,6 @@
         {/if}
 
         {#if section === "import"}
-          <div class="eyebrow">Import &amp; data</div>
-          <h3>Import &amp; migrate</h3>
           <p class="hint">Bring your library and subscriptions into Ember. Nothing here touches your existing feeds.</p>
 
           <input type="file" accept=".xml,application/xml,text/xml" bind:this={ttrssFileInput} on:change={ttrssFilePick} style="display:none" data-testid="ttrss-file-input" />
@@ -2048,26 +1796,26 @@
               <h4>Tiny Tiny RSS</h4>
               <p>Migrate subscriptions, folders, and starred &amp; archived articles from a running instance — or upload an export file.</p>
             </div>
-            {#if importErr}<p class="error" data-testid="import-error">{importErr}</p>{/if}
-            {#if importMsg}<p class="ok" data-testid="import-msg">{importMsg}</p>{/if}
+            {#if importAct.err}<p class="error" data-testid="import-error">{importAct.err}</p>{/if}
+            {#if importAct.msg}<p class="ok" data-testid="import-msg">{importAct.msg}</p>{/if}
             <label><span>TT-RSS URL</span>
-              <input type="text" bind:value={ttUrl} placeholder="rss.example.com/tt-rss" disabled={importBusy} data-testid="ttrss-url" />
+              <input type="text" bind:value={ttUrl} placeholder="rss.example.com/tt-rss" disabled={importAct.busy} data-testid="ttrss-url" />
             </label>
             <label><span>Username</span>
-              <input type="text" bind:value={ttUser} disabled={importBusy} data-testid="ttrss-user" />
+              <input type="text" bind:value={ttUser} disabled={importAct.busy} data-testid="ttrss-user" />
             </label>
             <label><span>Password</span>
-              <input type="password" bind:value={ttPass} disabled={importBusy} data-testid="ttrss-pass" />
+              <input type="password" bind:value={ttPass} disabled={importAct.busy} data-testid="ttrss-pass" />
             </label>
             <div class="import-checks">
-              <label class="inline"><input type="checkbox" bind:checked={ttFeeds} disabled={importBusy} data-testid="ttrss-feeds" /> Subscriptions &amp; folders</label>
-              <label class="inline"><input type="checkbox" bind:checked={ttStarred} disabled={importBusy} /> Starred</label>
-              <label class="inline"><input type="checkbox" bind:checked={ttArchived} disabled={importBusy} /> Archived</label>
+              <label class="inline"><input type="checkbox" bind:checked={ttFeeds} disabled={importAct.busy} data-testid="ttrss-feeds" /> Subscriptions &amp; folders</label>
+              <label class="inline"><input type="checkbox" bind:checked={ttStarred} disabled={importAct.busy} /> Starred</label>
+              <label class="inline"><input type="checkbox" bind:checked={ttArchived} disabled={importAct.busy} /> Archived</label>
             </div>
             <p class="import-note">Feeds you’re already subscribed to are skipped, so it’s safe to run more than once. Enable “API access” in your TT-RSS Preferences first. If TT-RSS lives under a subpath (e.g. <code>/tt-rss</code>), include it — we append <code>/api/</code>. Credentials are used only for this import and never stored.</p>
             <div class="actions">
-              <button on:click={ttrssLivePull} disabled={importBusy} data-testid="ttrss-start">{importBusy ? "Importing…" : "Start migration"}</button>
-              <button class="ghost" on:click={() => { if (DEMO) { notifyDemoBlocked(); return; } ttrssFileInput?.click(); }} disabled={importBusy} data-testid="ttrss-file-pick">Upload export file…</button>
+              <button on:click={ttrssLivePull} disabled={importAct.busy} data-testid="ttrss-start">{importAct.busy ? "Importing…" : "Start migration"}</button>
+              <button class="ghost" on:click={() => { if (DEMO) { notifyDemoBlocked(); return; } ttrssFileInput?.click(); }} disabled={importAct.busy} data-testid="ttrss-file-pick">Upload export file…</button>
             </div>
           </div>
 
@@ -2076,21 +1824,19 @@
               <h4>OPML subscriptions</h4>
               <p>Import or export your feed list in the universal OPML format.</p>
             </div>
-            {#if opmlErr}<p class="error" data-testid="opml-error">{opmlErr}</p>{/if}
-            {#if opmlMsg}<p class="ok" data-testid="opml-msg">{opmlMsg}</p>{/if}
+            {#if opmlAct.err}<p class="error" data-testid="opml-error">{opmlAct.err}</p>{/if}
+            {#if opmlAct.msg}<p class="ok" data-testid="opml-msg">{opmlAct.msg}</p>{/if}
             <div class="actions" style="justify-content:flex-start">
-              <button on:click={() => { if (DEMO) { notifyDemoBlocked(); return; } opmlFileInput?.click(); }} disabled={opmlBusy} data-testid="open-opml-import">{opmlBusy ? "Importing…" : "Import OPML…"}</button>
-              <button class="ghost" on:click={exportOPML} disabled={opmlBusy} data-testid="export-opml">Export OPML</button>
+              <button on:click={() => { if (DEMO) { notifyDemoBlocked(); return; } opmlFileInput?.click(); }} disabled={opmlAct.busy} data-testid="open-opml-import">{opmlAct.busy ? "Importing…" : "Import OPML…"}</button>
+              <button class="ghost" on:click={exportOPML} disabled={opmlAct.busy} data-testid="export-opml">Export OPML</button>
             </div>
           </div>
         {/if}
 
         {#if section === "starter"}
-          <div class="eyebrow">Import &amp; data</div>
-          <h3>Starter packs</h3>
           <p class="hint">Curated bundles of feeds. Add a pack to create its folder and subscribe in one click — already-subscribed feeds are skipped.</p>
-          {#if starterErr}<p class="error">{starterErr}</p>{/if}
-          {#if starterMsg}<p class="ok" data-testid="starter-msg">{starterMsg}</p>{/if}
+          {#if starterAct.err}<p class="error">{starterAct.err}</p>{/if}
+          {#if starterAct.msg}<p class="ok" data-testid="starter-msg">{starterAct.msg}</p>{/if}
           <div class="card"><div class="pack-list">
             {#each starterPacks as p (p.slug)}
               {@const installed = packInstalled(p)}
@@ -2129,11 +1875,9 @@
         {/if}
 
         {#if section === "llm" && $user?.is_admin}
-          <div class="eyebrow">Administration</div>
-          <h3>Language model</h3>
           <p class="hint">Switch models or pull new ones from Ollama. The recommendation matches your host.</p>
-          {#if llmErr}<p class="error" data-testid="llm-error">{llmErr}</p>{/if}
-          {#if llmMsg}<p class="ok" data-testid="llm-msg">{llmMsg}</p>{/if}
+          {#if llmAct.err}<p class="error" data-testid="llm-error">{llmAct.err}</p>{/if}
+          {#if llmAct.msg}<p class="ok" data-testid="llm-msg">{llmAct.msg}</p>{/if}
 
           <div class="card">
             <div class="card-head"><h4>Summaries</h4></div>
@@ -2329,7 +2073,7 @@
             <div class="card">
               <div class="card-head"><h4>Installed models</h4></div>
               <div class="pref-row">
-                <div><div class="pref-label">Active model</div></div>
+                {@render prefText("Active model")}
                 <code class="mono-addr" data-testid="llm-current">{llm.current_model || "(none)"}</code>
               </div>
               {#if llm.installed_err}
@@ -2426,52 +2170,39 @@
         {/if}
 
         {#if section === "branding" && $user?.is_admin}
-          <div class="eyebrow">Administration</div>
-          <h3>Branding</h3>
           <p class="hint">Customize the name, tab title, and favicon for everyone on this server. Leave a field blank to restore the default.</p>
-          {#if brandingErr}<p class="error">{brandingErr}</p>{/if}
-          {#if brandingMsg}<p class="ok" data-testid="branding-msg">{brandingMsg}</p>{/if}
+          {#if brandingAct.err}<p class="error">{brandingAct.err}</p>{/if}
+          {#if brandingAct.msg}<p class="ok" data-testid="branding-msg">{brandingAct.msg}</p>{/if}
           <div class="callout">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
             <div>Admin-only. Applies to every account on this server.</div>
           </div>
           <div class="card">
             <label class="pref-row">
-              <div>
-                <div class="pref-label">App name</div>
-                <div class="pref-hint">Shown in the sidebar and login screen.</div>
-              </div>
+              {@render prefText("App name", "Shown in the sidebar and login screen.")}
               <input class="row-input" type="text" bind:value={brandingDraft.name} placeholder="Ember" data-testid="branding-name" />
             </label>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Tab title</div>
-                <div class="pref-hint">Browser tab + PWA name.</div>
-              </div>
+              {@render prefText("Tab title", "Browser tab + PWA name.")}
               <input class="row-input" type="text" bind:value={brandingDraft.page_title} placeholder="Ember" data-testid="branding-title" />
             </label>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Favicon URL</div>
-                <div class="pref-hint">Public URL (e.g. /icon.svg) or a data: URI. Hard-refresh after changing.</div>
-              </div>
+              {@render prefText("Favicon URL", "Public URL (e.g. /icon.svg) or a data: URI. Hard-refresh after changing.")}
               <input class="row-input" type="text" bind:value={brandingDraft.favicon_url} placeholder="/icon.svg" data-testid="branding-favicon" />
             </label>
             <div class="actions">
-              <button class="ghost" on:click={resetBranding} disabled={brandingBusy}>Reset to defaults</button>
-              <button on:click={saveBranding} disabled={brandingBusy} data-testid="branding-save">
-                {brandingBusy ? "Saving…" : "Save"}
+              <button class="ghost" on:click={resetBranding} disabled={brandingAct.busy}>Reset to defaults</button>
+              <button on:click={saveBranding} disabled={brandingAct.busy} data-testid="branding-save">
+                {brandingAct.busy ? "Saving…" : "Save"}
               </button>
             </div>
           </div>
         {/if}
 
         {#if section === "database" && $user?.is_admin}
-          <div class="eyebrow">Administration</div>
-          <h3>Database</h3>
           <p class="hint">Backups, retention, and OPML export schedules. Articles auto-prune after one week.</p>
-          {#if dbErr}<p class="error">{dbErr}</p>{/if}
-          {#if dbMsg}<p class="ok" data-testid="db-msg">{dbMsg}</p>{/if}
+          {#if dbAct.err}<p class="error">{dbAct.err}</p>{/if}
+          {#if dbAct.msg}<p class="ok" data-testid="db-msg">{dbAct.msg}</p>{/if}
           {#if !dbState}
             <p class="muted">Loading…</p>
           {:else}
@@ -2499,10 +2230,7 @@
                 <input class="row-input" type="text" bind:value={dbState.backup_dir} placeholder="/data/backups" data-testid="db-backup-dir" />
               </label>
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Schedule</div>
-                  <div class="pref-hint">Automatic backups, run by a background job.</div>
-                </div>
+                {@render prefText("Schedule", "Automatic backups, run by a background job.")}
                 <div class="seg">
                   <button class:on={dbState.backup_schedule === "off"} on:click={() => (dbState!.backup_schedule = "off")}>Off</button>
                   <button class:on={dbState.backup_schedule === "daily"} on:click={() => (dbState!.backup_schedule = "daily")}>Daily</button>
@@ -2510,10 +2238,7 @@
                 </div>
               </div>
               <label class="pref-row">
-                <div>
-                  <div class="pref-label">Keep</div>
-                  <div class="pref-hint">How many backups to retain.</div>
-                </div>
+                {@render prefText("Keep", "How many backups to retain.")}
                 <input class="row-input num" type="number" min="1" max="365" bind:value={dbState.backup_keep_count} data-testid="db-keep" />
               </label>
               <div class="pref-row">
@@ -2525,8 +2250,8 @@
                   {dbBusy === "backup" ? "Backing up…" : "Back up now"}
                 </button>
               </div>
-              {#if backupErr}<p class="error" data-testid="db-backup-err">{backupErr}</p>{/if}
-              {#if backupMsg}<p class="ok" data-testid="db-backup-msg">{backupMsg}</p>{/if}
+              {#if backupAct.err}<p class="error" data-testid="db-backup-err">{backupAct.err}</p>{/if}
+              {#if backupAct.msg}<p class="ok" data-testid="db-backup-msg">{backupAct.msg}</p>{/if}
               {#if (dbState.backups?.length ?? 0) > 0}
                 <ul class="list">
                   {#each (dbState.backups ?? []).slice(0, 8) as b (b.path)}
@@ -2546,10 +2271,7 @@
             <div class="card">
               <div class="card-head"><h4>Cleanup</h4></div>
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Schedule</div>
-                  <div class="pref-hint">Prune old read articles on a cadence.</div>
-                </div>
+                {@render prefText("Schedule", "Prune old read articles on a cadence.")}
                 <div class="seg">
                   <button class:on={dbState.cleanup_schedule === "off"} on:click={() => (dbState!.cleanup_schedule = "off")}>Off</button>
                   <button class:on={dbState.cleanup_schedule === "weekly"} on:click={() => (dbState!.cleanup_schedule = "weekly")}>Weekly</button>
@@ -2557,17 +2279,11 @@
                 </div>
               </div>
               <label class="pref-row">
-                <div>
-                  <div class="pref-label">Scheduled window</div>
-                  <div class="pref-hint">Delete read articles older than this when scheduled cleanup runs.</div>
-                </div>
+                {@render prefText("Scheduled window", "Delete read articles older than this when scheduled cleanup runs.")}
                 <input class="row-input num" type="number" min="7" max="3650" bind:value={dbState.cleanup_older_days} data-testid="db-cleanup-days-sched" aria-label="Scheduled cleanup window (days)" />
               </label>
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Run cleanup now</div>
-                  <div class="pref-hint">Delete read articles older than the scheduled window above that aren't starred, in a board, or saved. Compacts afterwards.</div>
-                </div>
+                {@render prefText("Run cleanup now", "Delete read articles older than the scheduled window above that aren't starred, saved, in a board, tagged or shared. Compacts afterwards.")}
                 <button class="pack-btn" on:click={askCleanup} disabled={dbBusy === "cleanup"} data-testid="db-cleanup">
                   {dbBusy === "cleanup" ? "Cleaning…" : "Clean up now"}
                 </button>
@@ -2584,10 +2300,7 @@
                 <input class="row-input" type="text" bind:value={dbState.opml_export_dir} placeholder="/data/exports" data-testid="opml-export-dir" />
               </label>
               <div class="pref-row">
-                <div>
-                  <div class="pref-label">Schedule</div>
-                  <div class="pref-hint">Writes the admin user's subscription list on the chosen cadence.</div>
-                </div>
+                {@render prefText("Schedule", "Writes the admin user's subscription list on the chosen cadence.")}
                 <div class="seg">
                   <button class:on={(dbState.opml_schedule || "off") === "off"} on:click={() => (dbState!.opml_schedule = "off")}>Off</button>
                   <button class:on={dbState.opml_schedule === "weekly"} on:click={() => (dbState!.opml_schedule = "weekly")}>Weekly</button>
@@ -2595,10 +2308,7 @@
                 </div>
               </div>
               <label class="pref-row">
-                <div>
-                  <div class="pref-label">Keep</div>
-                  <div class="pref-hint">How many exports to retain.</div>
-                </div>
+                {@render prefText("Keep", "How many exports to retain.")}
                 <input class="row-input num" type="number" min="1" max="365" bind:value={dbState.opml_keep} data-testid="opml-keep" />
               </label>
               <div class="actions">
@@ -2609,8 +2319,8 @@
                   {dbBusy === "opml-export" ? "Exporting…" : "Export now"}
                 </button>
               </div>
-              {#if opmlExportErr}<p class="error" data-testid="opml-export-err">{opmlExportErr}</p>{/if}
-              {#if opmlExportMsg}<p class="ok" data-testid="opml-export-msg">{opmlExportMsg}</p>{/if}
+              {#if opmlExportAct.err}<p class="error" data-testid="opml-export-err">{opmlExportAct.err}</p>{/if}
+              {#if opmlExportAct.msg}<p class="ok" data-testid="opml-export-msg">{opmlExportAct.msg}</p>{/if}
               {#if (dbState.exports?.length ?? 0) > 0}
                 <ul class="list">
                   {#each (dbState.exports ?? []).slice(0, 8) as e (e.path)}
@@ -2630,11 +2340,9 @@
         {/if}
 
         {#if section === "users" && $user?.is_admin}
-          <div class="eyebrow">Administration</div>
-          <h3>Users</h3>
           <p class="hint">Everyone with an account on this server.</p>
-          {#if usersErr}<p class="error" data-testid="users-error">{usersErr}</p>{/if}
-          {#if usersMsg}<p class="ok" data-testid="users-msg">{usersMsg}</p>{/if}
+          {#if usersAct.err}<p class="error" data-testid="users-error">{usersAct.err}</p>{/if}
+          {#if usersAct.msg}<p class="ok" data-testid="users-msg">{usersAct.msg}</p>{/if}
           <div class="callout">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
             <div>Admin-only.</div>
@@ -2693,22 +2401,19 @@
           <div class="card">
             <div class="card-head"><h4>Add user</h4></div>
             <label class="pref-row">
-              <div><div class="pref-label">Username</div></div>
+              {@render prefText("Username")}
               <input class="row-input" type="text" bind:value={newUsername} autocomplete="username" data-testid="new-user-username" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">Email</div><div class="pref-hint">Optional.</div></div>
+              {@render prefText("Email", "Optional.")}
               <input class="row-input" type="email" bind:value={newUserEmail} autocomplete="email" data-testid="new-user-email" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">Password</div><div class="pref-hint">At least 8 characters.</div></div>
+              {@render prefText("Password", "At least 8 characters.")}
               <input class="row-input" type="password" bind:value={newUserPassword} autocomplete="new-password" data-testid="new-user-password" />
             </label>
             <div class="pref-row">
-              <div>
-                <div class="pref-label">Admin</div>
-                <div class="pref-hint">Grants access to Branding / Database / Sessions / Users / LLM.</div>
-              </div>
+              {@render prefText("Admin", "Grants access to Branding / Database / Sessions / Users / LLM.")}
               <div class="seg">
                 <button class:on={newUserIsAdmin} on:click={() => (newUserIsAdmin = true)} data-testid="new-user-admin-on">Yes</button>
                 <button class:on={!newUserIsAdmin} on:click={() => (newUserIsAdmin = false)} data-testid="new-user-admin-off">No</button>
@@ -2723,15 +2428,13 @@
         {/if}
 
         {#if section === "session" && $user?.is_admin}
-          <div class="eyebrow">Administration</div>
-          <h3>Sessions</h3>
           <p class="hint">
             Idle timeout for a sign-in: sessions stay valid this long between visits and slide
             forward while you're active, up to 30 days from sign-in before re-authentication is
             required. Applies to newly-issued and renewed sessions. Range: 5 minutes to 90 days.
           </p>
-          {#if sessionErr}<p class="error" data-testid="session-error">{sessionErr}</p>{/if}
-          {#if sessionMsg}<p class="ok" data-testid="session-msg">{sessionMsg}</p>{/if}
+          {#if sessionAct.err}<p class="error" data-testid="session-error">{sessionAct.err}</p>{/if}
+          {#if sessionAct.msg}<p class="ok" data-testid="session-msg">{sessionAct.msg}</p>{/if}
           <div class="callout">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
             <div>
@@ -2743,10 +2446,7 @@
           </div>
           <div class="card">
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Preset</div>
-                <div class="pref-hint">Common session lifetimes.</div>
-              </div>
+              {@render prefText("Preset", "Common session lifetimes.")}
               <select class="row-input" bind:value={sessionTTLDraft} data-testid="session-preset">
                 {#each ttlPresets as p}
                   <option value={p.seconds}>{p.label}</option>
@@ -2754,10 +2454,7 @@
               </select>
             </label>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Custom</div>
-                <div class="pref-hint">Exact lifetime in seconds.</div>
-              </div>
+              {@render prefText("Custom", "Exact lifetime in seconds.")}
               <input
                 class="row-input"
                 type="number"
@@ -2769,16 +2466,14 @@
               />
             </label>
             <div class="actions">
-              <button on:click={saveSessionTTL} disabled={sessionBusy} data-testid="session-save">
-                {sessionBusy ? "Saving…" : "Save"}
+              <button on:click={saveSessionTTL} disabled={sessionAct.busy} data-testid="session-save">
+                {sessionAct.busy ? "Saving…" : "Save"}
               </button>
             </div>
           </div>
         {/if}
 
         {#if section === "email" && $user?.is_admin}
-          <div class="eyebrow">Administration</div>
-          <h3>Email / SMTP</h3>
           <p class="hint">
             Outbound mail for the daily digest and test messages. These fields override the
             <code>EMBER_SMTP_*</code> environment variables at runtime; changes take effect on
@@ -2792,15 +2487,15 @@
           <div class="card">
             <div class="card-head"><h4>Relay</h4></div>
             <label class="pref-row">
-              <div><div class="pref-label">SMTP host</div></div>
+              {@render prefText("SMTP host")}
               <input class="row-input" type="text" bind:value={emailDraft.host} placeholder="smtp.example.com" data-testid="smtp-host" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">Port</div></div>
+              {@render prefText("Port")}
               <input class="row-input num" type="number" min="1" max="65535" bind:value={emailDraft.port} data-testid="smtp-port" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">Username</div></div>
+              {@render prefText("Username")}
               <input class="row-input" type="text" bind:value={emailDraft.username} autocomplete="off" data-testid="smtp-user" />
             </label>
             <label class="pref-row">
@@ -2813,14 +2508,11 @@
               <input class="row-input" type="password" bind:value={emailDraft.password} autocomplete="new-password" data-testid="smtp-password" />
             </label>
             <label class="pref-row">
-              <div><div class="pref-label">From address</div></div>
+              {@render prefText("From address")}
               <input class="row-input" type="email" bind:value={emailDraft.from} placeholder="ember@example.com" data-testid="smtp-from" />
             </label>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Use STARTTLS</div>
-                <div class="pref-hint">Recommended for submission ports (587). Disable only for a relay that doesn't support it.</div>
-              </div>
+              {@render prefText("Use STARTTLS", "Recommended for submission ports (587). Disable only for a relay that doesn't support it.")}
               <span class="switch">
                 <input type="checkbox" bind:checked={emailDraft.starttls} data-testid="smtp-starttls" />
                 <span class="track" aria-hidden="true"></span>
@@ -2828,21 +2520,18 @@
             </label>
             {#if emailLoaded?.smtp.password_set}
               <label class="pref-row">
-                <div>
-                  <div class="pref-label">Clear stored password</div>
-                  <div class="pref-hint">Remove the saved password on the next save.</div>
-                </div>
+                {@render prefText("Clear stored password", "Remove the saved password on the next save.")}
                 <span class="switch">
                   <input type="checkbox" bind:checked={emailDraft.clear_password} data-testid="smtp-clear-password" />
                   <span class="track" aria-hidden="true"></span>
                 </span>
               </label>
             {/if}
-            {#if emailMsg}<p class="ok" data-testid="email-msg">{emailMsg}</p>{/if}
-            {#if emailErr}<p class="error" data-testid="email-err">{emailErr}</p>{/if}
+            {#if emailAct.msg}<p class="ok" data-testid="email-msg">{emailAct.msg}</p>{/if}
+            {#if emailAct.err}<p class="error" data-testid="email-err">{emailAct.err}</p>{/if}
             <div class="actions">
-              <button on:click={saveEmailSettings} disabled={emailBusy} data-testid="email-save">
-                {emailBusy ? "Saving…" : "Save"}
+              <button on:click={saveEmailSettings} disabled={emailAct.busy} data-testid="email-save">
+                {emailAct.busy ? "Saving…" : "Save"}
               </button>
             </div>
           </div>
@@ -2853,10 +2542,7 @@
               <p>Uses the live SMTP settings above. Save first if you've made changes.</p>
             </div>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Recipient</div>
-                <div class="pref-hint">Defaults to your account email.</div>
-              </div>
+              {@render prefText("Recipient", "Defaults to your account email.")}
               <input class="row-input" type="email" bind:value={testRecipient} placeholder="you@example.com" data-testid="smtp-test-to" />
             </label>
             <div class="actions">
@@ -2872,23 +2558,21 @@
               <p>When a new feed or starter pack is added, articles published more than this many hours ago are skipped. Subsequent polls are unaffected. Set to 0 to ingest a feed's full upstream history.</p>
             </div>
             <label class="pref-row">
-              <div><div class="pref-label">Hours</div></div>
+              {@render prefText("Hours")}
               <input class="row-input num" type="number" min="0" max="8760" bind:value={emailDraft.initial_backlog_hours} data-testid="backlog-hours" />
             </label>
             <div class="actions">
-              <button on:click={saveEmailSettings} disabled={emailBusy} data-testid="backlog-save">
-                {emailBusy ? "Saving…" : "Save"}
+              <button on:click={saveEmailSettings} disabled={emailAct.busy} data-testid="backlog-save">
+                {emailAct.busy ? "Saving…" : "Save"}
               </button>
             </div>
           </div>
         {/if}
 
         {#if section === "feeds"}
-          <div class="eyebrow">Reading</div>
-          <h3>Feeds</h3>
           <p class="hint">How often Ember checks for new articles and how far back the reading &amp; search views reach.</p>
-          {#if feedErr}<p class="error" data-testid="feeds-error">{feedErr}</p>{/if}
-          {#if feedMsg}<p class="ok" data-testid="feeds-msg">{feedMsg}</p>{/if}
+          {#if feedAct.err}<p class="error" data-testid="feeds-error">{feedAct.err}</p>{/if}
+          {#if feedAct.msg}<p class="ok" data-testid="feeds-msg">{feedAct.msg}</p>{/if}
           <div class="callout">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
             <div>Admin-only. Applies to every account on this server.</div>
@@ -2897,10 +2581,7 @@
           <div class="card">
             <div class="card-head"><h4>Polling</h4></div>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Check feeds every</div>
-                <div class="pref-hint">Adaptive — busy feeds poll faster, quiet ones slower, never below this floor. Range: 5 minutes to 24 hours.</div>
-              </div>
+              {@render prefText("Check feeds every", "Adaptive — busy feeds poll faster, quiet ones slower, never below this floor. Range: 5 minutes to 24 hours.")}
               <select class="row-input" bind:value={feedSettings.poll_min_interval_seconds} data-testid="poll-interval">
                 {#each pollIntervalPresets as p}
                   <option value={p.seconds}>{p.label}</option>
@@ -2934,28 +2615,23 @@
               </div>
             </label>
             <label class="pref-row">
-              <div>
-                <div class="pref-label">Check for updates</div>
-                <div class="pref-hint">Once a day, ask GitHub whether a newer Ember release exists and show admins a hint. No data about your instance is sent. Turn off to stop the outbound call.</div>
-              </div>
+              {@render prefText("Check for updates", "Once a day, ask GitHub whether a newer Ember release exists and show admins a hint. No data about your instance is sent. Turn off to stop the outbound call.")}
               <span class="switch">
                 <input type="checkbox" bind:checked={feedSettings.update_check_enabled} data-testid="update-check-enabled" />
                 <span class="track" aria-hidden="true"></span>
               </span>
             </label>
-            {#if feedMsg}<p class="ok" data-testid="feed-settings-msg">{feedMsg}</p>{/if}
-            {#if feedErr}<p class="error" data-testid="feed-settings-err">{feedErr}</p>{/if}
+            {#if feedAct.msg}<p class="ok" data-testid="feed-settings-msg">{feedAct.msg}</p>{/if}
+            {#if feedAct.err}<p class="error" data-testid="feed-settings-err">{feedAct.err}</p>{/if}
             <div class="actions">
-              <button on:click={saveFeedSettings} disabled={feedBusy} data-testid="poll-interval-save">
-                {feedBusy ? "Saving…" : "Save"}
+              <button on:click={saveFeedSettings} disabled={feedAct.busy} data-testid="poll-interval-save">
+                {feedAct.busy ? "Saving…" : "Save"}
               </button>
             </div>
           </div>
         {/if}
 
         {#if section === "about"}
-          <div class="eyebrow">System</div>
-          <h3>About</h3>
           <p class="hint">Build information and project links.</p>
           <div class="card">
             <div class="identity" style="margin: 14px 0;">
@@ -2993,20 +2669,20 @@
               </div>
             {:else if $updateInfo}
               <div class="pref-row">
-                <div><div class="pref-label">Updates</div></div>
+                {@render prefText("Updates")}
                 <span class="hint" data-testid="about-uptodate">Up to date</span>
               </div>
             {/if}
             <div class="pref-row">
-              <div><div class="pref-label">Project</div></div>
+              {@render prefText("Project")}
               <a href="https://github.com/brandonhon/ember" target="_blank" rel="noopener noreferrer">github.com/brandonhon/ember</a>
             </div>
             <div class="pref-row">
-              <div><div class="pref-label">Documentation</div></div>
+              {@render prefText("Documentation")}
               <a href="https://ember-rss.com" target="_blank" rel="noopener noreferrer">ember-rss.com</a>
             </div>
             <div class="pref-row">
-              <div><div class="pref-label">License</div></div>
+              {@render prefText("License")}
               <a href="https://github.com/brandonhon/ember/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a>
             </div>
           </div>
@@ -3230,10 +2906,6 @@
     margin: 22px 0 8px;
   }
   .hint { color: var(--ink-faint); font-size: 12.5px; margin: 0 0 14px; line-height: 1.5; }
-  /* Links inside settings copy use the brand link color, not the browser
-     default blue/purple (which reads wrong on the warm + dark themes). */
-  .hint a, dd a { color: var(--ember); font-weight: 600; text-decoration: none; }
-  .hint a:hover, dd a:hover { text-decoration: underline; }
   label {
     display: flex;
     flex-direction: column;
@@ -3528,8 +3200,6 @@
   }
   .kv dt { color: var(--ink-faint); font-weight: 600; }
   .kv dd { margin: 0; color: var(--ink); }
-  .kv a { color: var(--ember); text-decoration: none; }
-  .kv a:hover { text-decoration: underline; }
   /* Version pill: tagged builds (vX.Y.Z) get a clickable badge linked to
      the GitHub release. Dev / SHA-only builds get a muted no-link badge
      so the visual still reads as "this is a version identifier" without
@@ -3825,6 +3495,5 @@
     background: var(--ember-wash); border-color: color-mix(in srgb, var(--ember) 22%, transparent);
   }
   .callout.ember svg { color: var(--ember); }
-  .callout code { font-family: ui-monospace, monospace; font-size: 12px; background: color-mix(in srgb, var(--ink) 8%, transparent); padding: 1px 5px; border-radius: 5px; }
   .mono-addr { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; color: var(--ember); flex: 0 0 auto; max-width: 42vw; overflow-wrap: anywhere; text-align: right; }
 </style>

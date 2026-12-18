@@ -21,7 +21,10 @@ func (s *Store) SetRead(ctx context.Context, userID int64, articleIDs []int64, r
 // siblings resurface the moment their winner is read. "Mark all read" means the
 // user is done with the story regardless of which feed's copy they saw, so we
 // sweep the whole cluster. Scoped to the user's subscriptions (authz), matching
-// SetRead/MarkAllRead. No-op for an empty id list.
+// SetRead/MarkAllRead. Source ids are held to the same access rule as
+// setStateFlag (subscribed or shared-to-me): an unseen source would let a
+// caller learn a foreign article's title/URL from which siblings flip.
+// No-op for an empty id list.
 func (s *Store) MarkReadWithSiblings(ctx context.Context, userID int64, articleIDs []int64) error {
 	if len(articleIDs) == 0 {
 		return nil
@@ -38,6 +41,9 @@ WHERE IFNULL(st.is_read,0) = 0 AND (
 	OR EXISTS (
 		SELECT 1 FROM articles src
 		WHERE src.id IN (%s) AND (
+			EXISTS (SELECT 1 FROM subscriptions s0 WHERE s0.feed_id = src.feed_id AND s0.user_id = ?)
+			OR EXISTS (SELECT 1 FROM shares sh WHERE sh.article_id = src.id AND sh.to_user = ?)
+		) AND (
 			(src.cluster_id = a.cluster_id AND a.cluster_id <> '')
 			OR (src.title_fingerprint = a.title_fingerprint AND a.title_fingerprint <> ''
 				AND ABS(IFNULL(src.published_at,0) - IFNULL(a.published_at,0)) < 172800)
@@ -53,6 +59,7 @@ WHERE article_state.is_read = 0`, ph, ph)
 	for _, id := range articleIDs {
 		args = append(args, id)
 	}
+	args = append(args, userID, userID)
 	_, err := s.DB.ExecContext(ctx, q, args...)
 	return err
 }

@@ -33,43 +33,19 @@ func (s *Store) RemoveArticleTag(ctx context.Context, userID, articleID int64, t
 
 // ListArticleTags returns the user's tags on a single article.
 func (s *Store) ListArticleTags(ctx context.Context, userID, articleID int64) ([]string, error) {
-	rows, err := s.DB.QueryContext(ctx,
+	return queryColumn[string](ctx, s.DB,
 		`SELECT tag FROM article_tags WHERE user_id = ? AND article_id = ? ORDER BY tag`,
 		userID, articleID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var t string
-		if err := rows.Scan(&t); err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
 }
 
 // ListUserTags returns every distinct tag the user has ever applied, with the
 // count of articles carrying each. Used to populate a "Tags" sidebar list.
 func (s *Store) ListUserTags(ctx context.Context, userID int64) ([]TagWithCount, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT tag, COUNT(*) FROM article_tags WHERE user_id = ? GROUP BY tag ORDER BY tag`,
-		userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []TagWithCount
-	for rows.Next() {
+	return queryAll(ctx, s.DB, func(r scannable) (TagWithCount, error) {
 		var t TagWithCount
-		if err := rows.Scan(&t.Tag, &t.Count); err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
+		err := r.Scan(&t.Tag, &t.Count)
+		return t, err
+	}, `SELECT tag, COUNT(*) FROM article_tags WHERE user_id = ? GROUP BY tag ORDER BY tag`, userID)
 }
 
 // TagWithCount is a tag + how many articles carry it (for this user).

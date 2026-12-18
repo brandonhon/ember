@@ -42,22 +42,9 @@ func (s *Store) GetCategory(ctx context.Context, userID, id int64) (models.Categ
 
 // ListCategories returns all categories for a user ordered by position then name.
 func (s *Store) ListCategories(ctx context.Context, userID int64) ([]models.Category, error) {
-	rows, err := s.DB.QueryContext(ctx, `
+	return queryAll(ctx, s.DB, scanCategory, `
 		SELECT id, user_id, name, IFNULL(color,''), position, created_at
 		FROM categories WHERE user_id = ? ORDER BY position, name`, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []models.Category
-	for rows.Next() {
-		c, err := scanCategory(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
 }
 
 // UpdateCategoryPatch is a sparse patch.

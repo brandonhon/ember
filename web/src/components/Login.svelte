@@ -57,6 +57,8 @@
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         error = "Invalid username or password";
+      } else if (err instanceof ApiError) {
+        error = err.message || "Sign-in failed";
       } else {
         error = String(err);
       }

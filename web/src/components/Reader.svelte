@@ -14,7 +14,8 @@
     loadArticles,
   } from "../lib/stores";
   import type { FeedWithCounts } from "../lib/types";
-  import { api, ApiError } from "../lib/api";
+  import { api } from "../lib/api";
+  import { errMessage } from "../lib/action.svelte";
   import { forceNewTabLinks } from "../lib/links";
   import ShareModal from "./ShareModal.svelte";
 
@@ -135,9 +136,12 @@
   async function addTag() {
     const t = tagInput.trim();
     if (!t || !selected) return;
+    const id = selected.id;
     tagBusy = true;
     try {
-      const res = await api.addArticleTag(selected.id, t);
+      const res = await api.addArticleTag(id, t);
+      // The response is that article's tag list; drop it if another is open now.
+      if (tagsLoadedFor !== id) return;
       articleTags = res.data ?? [];
       tagInput = "";
     } catch (err) {
@@ -148,8 +152,10 @@
   }
   async function removeTag(t: string) {
     if (!selected) return;
+    const id = selected.id;
     try {
-      const res = await api.removeArticleTag(selected.id, t);
+      const res = await api.removeArticleTag(id, t);
+      if (tagsLoadedFor !== id) return;
       articleTags = res.data ?? [];
     } catch (err) {
       console.error("removeTag", err);
@@ -190,7 +196,7 @@
         extractMsg = "Updated";
       }
     } catch (err) {
-      extractMsg = err instanceof ApiError ? err.message : String(err);
+      extractMsg = errMessage(err);
     } finally {
       extractBusy = false;
       setTimeout(() => (extractMsg = ""), 3000);
@@ -213,7 +219,7 @@
       showMutePicker = false;
       setTimeout(() => (boardMsg = ""), 2400);
     } catch (err) {
-      boardMsg = err instanceof ApiError ? err.message : String(err);
+      boardMsg = errMessage(err);
       setTimeout(() => (boardMsg = ""), 4000);
     } finally {
       muteBusy = false;
@@ -240,7 +246,7 @@
       boardMsg = `Added to "${boardName}"`;
       setTimeout(() => (boardMsg = ""), 2400);
     } catch (err) {
-      boardMsg = err instanceof ApiError ? err.message : String(err);
+      boardMsg = errMessage(err);
       setTimeout(() => (boardMsg = ""), 4000);
     }
   }
@@ -265,7 +271,7 @@
         void loadArticles(v);
       }
     } catch (err) {
-      boardMsg = err instanceof ApiError ? err.message : String(err);
+      boardMsg = errMessage(err);
       setTimeout(() => (boardMsg = ""), 4000);
     }
   }
@@ -613,8 +619,7 @@
     .reader-actions .board-wrap > .ra-btn { width: 100%; }
     /* Transient status text (extractMsg / boardMsg) should NOT grow — it
        would otherwise eat a whole row. Pin to content width. */
-    .reader-actions .board-msg,
-    .reader-actions > span[data-msg] { flex: 0 0 auto; }
+    .reader-actions .board-msg { flex: 0 0 auto; }
     /* Drop the desktop "push Original right" spacer — incompatible with
        centered wrapped rows. */
     .reader-actions > span[style*="flex:1"] { display: none; }
@@ -843,15 +848,6 @@
     width: 110px;
   }
   .tag-input:focus { border-style: solid; border-color: var(--ember); color: var(--ink); }
-  .article-hero {
-    margin: 18px 0 24px;
-    border-radius: 12px;
-    overflow: hidden;
-    background: var(--line-soft);
-    aspect-ratio: 16 / 9;
-    max-height: 360px;
-  }
-  .article-hero img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
   .ai-card {
     border: 1px solid var(--line);
@@ -921,17 +917,6 @@
     grid-template-columns: 1fr;
     gap: 16px;
   }
-  .ai-body:has(.ai-thumb) {
-    grid-template-columns: 200px 1fr;
-  }
-  .ai-thumb {
-    width: 100%;
-    height: 100%;
-    max-height: 220px;
-    object-fit: cover;
-    border-radius: 10px;
-    background: var(--line-soft);
-  }
   .ai-text { min-width: 0; }
   .ai-para {
     font-family: var(--font-read);
@@ -966,10 +951,6 @@
     height: 7px;
     border-radius: 50%;
     background: var(--ember);
-  }
-  @media (max-width: 720px) {
-    .ai-body:has(.ai-thumb) { grid-template-columns: 1fr; }
-    .ai-thumb { max-height: 180px; }
   }
 
   .article-body {

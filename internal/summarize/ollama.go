@@ -119,14 +119,7 @@ type InstalledModel struct {
 // ListInstalled queries Ollama's /api/tags and returns the locally-cached
 // models. Used by the admin UI to populate the model picker.
 func (o *Ollama) ListInstalled(ctx context.Context) ([]InstalledModel, error) {
-	if o.BaseURL == "" {
-		return nil, errors.New("summarize: ollama url not configured")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, o.BaseURL+"/api/tags", nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := o.client().Do(req)
+	resp, err := o.adminRequest(ctx, o.client(), http.MethodGet, "/api/tags", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -155,23 +148,11 @@ func (o *Ollama) ListInstalled(ctx context.Context) ([]InstalledModel, error) {
 // Returns an error if Ollama refuses (e.g. unknown model) or if it can't be
 // reached.
 func (o *Ollama) Delete(ctx context.Context, name string) error {
-	if o.BaseURL == "" {
-		return errors.New("summarize: ollama url not configured")
-	}
 	// Model deletion is a local metadata operation; bound it so an unreachable
 	// Ollama can't wedge an admin request now that the client has no timeout.
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	body, err := json.Marshal(map[string]any{"name": name})
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, o.BaseURL+"/api/delete", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := o.client().Do(req)
+	resp, err := o.adminRequest(ctx, o.client(), http.MethodDelete, "/api/delete", map[string]any{"name": name})
 	if err != nil {
 		return err
 	}
@@ -186,23 +167,11 @@ func (o *Ollama) Delete(ctx context.Context, name string) error {
 // Returns the response body for diagnostic logging; the caller decides what
 // to surface to the UI.
 func (o *Ollama) Pull(ctx context.Context, name string) error {
-	if o.BaseURL == "" {
-		return errors.New("summarize: ollama url not configured")
-	}
-	body, err := json.Marshal(map[string]any{"name": name, "stream": false})
-	if err != nil {
-		return err
-	}
 	// Long-running operation: reuse the configured transport (so custom
 	// proxies / TLS / mTLS still apply) but override the timeout. Default
 	// Summarize timeout is 90s; pulling a multi-GB model can take 30 min.
 	client := &http.Client{Transport: o.client().Transport, Timeout: 30 * time.Minute}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.BaseURL+"/api/pull", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
+	resp, err := o.adminRequest(ctx, client, http.MethodPost, "/api/pull", map[string]any{"name": name, "stream": false})
 	if err != nil {
 		return err
 	}
@@ -213,6 +182,30 @@ func (o *Ollama) Pull(ctx context.Context, name string) error {
 	// Drain to confirm the pull completed.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 	return nil
+}
+
+// adminRequest sends method+path to the Ollama server through client. A
+// non-nil payload is sent as a JSON body. The caller owns resp.Body.
+func (o *Ollama) adminRequest(ctx context.Context, client *http.Client, method, path string, payload any) (*http.Response, error) {
+	if o.BaseURL == "" {
+		return nil, errors.New("summarize: ollama url not configured")
+	}
+	var body io.Reader
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, o.BaseURL+path, body)
+	if err != nil {
+		return nil, err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return client.Do(req)
 }
 
 // statusError builds the error for a non-200 Ollama response, including a
@@ -240,13 +233,9 @@ func (o *Ollama) Summarize(ctx context.Context, title, text string) (Result, str
 	if o.BaseURL == "" || model == "" {
 		return Result{}, "", errors.New("summarize: ollama url/model not configured")
 	}
-	maxInput := o.MaxInput
-	if maxInput == 0 {
-		maxInput = DefaultMaxInput
-	}
 	req := generateRequest{
 		Model:  model,
-		Prompt: BuildPrompt(title, text, maxInput),
+		Prompt: BuildPrompt(title, text, maxInputOrDefault(o.MaxInput)),
 		Stream: false,
 	}
 	opts := o.Options()

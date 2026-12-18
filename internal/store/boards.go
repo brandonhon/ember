@@ -51,24 +51,13 @@ func (s *Store) GetBoard(ctx context.Context, userID, id int64) (models.Board, e
 
 // ListBoards returns all the user's boards.
 func (s *Store) ListBoards(ctx context.Context, userID int64) ([]models.Board, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id, user_id, name, summarize, created_at FROM boards WHERE user_id = ? ORDER BY LOWER(name)`,
-		userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []models.Board
-	for rows.Next() {
+	return queryAll(ctx, s.DB, func(r scannable) (models.Board, error) {
 		var b models.Board
 		var summarize int
-		if err := rows.Scan(&b.ID, &b.UserID, &b.Name, &summarize, &b.CreatedAt); err != nil {
-			return nil, err
-		}
+		err := r.Scan(&b.ID, &b.UserID, &b.Name, &summarize, &b.CreatedAt)
 		b.Summarize = summarize == 1
-		out = append(out, b)
-	}
-	return out, rows.Err()
+		return b, err
+	}, `SELECT id, user_id, name, summarize, created_at FROM boards WHERE user_id = ? ORDER BY LOWER(name)`, userID)
 }
 
 // UpdateBoard sets whether pinning an article to this board requests a

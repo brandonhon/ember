@@ -78,6 +78,33 @@ async function call<T>(
   return { data: j.data, meta: j.meta };
 }
 
+// Multipart file upload. Deliberately not routed through call(): the error
+// code is always http_<status> and a 401 does not dispatch ember:unauthorized.
+async function upload<T>(path: string, file: File): Promise<{ data: T }> {
+  const form = new FormData();
+  form.append("file", file);
+  const headers: Record<string, string> = {};
+  const tok = readCSRFCookie();
+  if (tok) headers["X-Ember-CSRF"] = tok;
+  const res = await fetch(path, {
+    method: "POST",
+    credentials: "include",
+    headers,
+    body: form,
+  });
+  if (!res.ok) {
+    let msg = res.statusText;
+    try {
+      const j = (await res.json()) as { error?: { message?: string } };
+      if (j?.error?.message) msg = j.error.message;
+    } catch {
+      /* keep statusText */
+    }
+    throw new ApiError(res.status, "http_" + res.status, msg);
+  }
+  return res.json();
+}
+
 export const api = {
   // Auth ---------------------------------------------------------------
   login: (username: string, password: string) =>
@@ -90,6 +117,8 @@ export const api = {
     call<unknown>("PATCH", "/api/me/settings", { settings_json }),
   updateEmail: (email: string, current_password: string) =>
     call<{ email: string }>("PATCH", "/api/me/email", { email, current_password }),
+  rotateFeverKey: (current_password: string) =>
+    call<{ fever_api_key: string }>("POST", "/api/me/fever-key/rotate", { current_password }),
 
   // Users -------------------------------------------------------------
   listUsers: () => call<User[]>("GET", "/api/users"),
@@ -145,56 +174,9 @@ export const api = {
   resummarizeFeed: (id: number) =>
     call<{ reset: number; enqueued: number }>("POST", `/api/feeds/${id}/resummarize`),
   exportOPML: () => fetch("/api/feeds/export", { credentials: "include" }),
-  importOPML: async (file: File): Promise<{ data: { imported: number } }> => {
-    const form = new FormData();
-    form.append("file", file);
-    const headers: Record<string, string> = {};
-    const tok = readCSRFCookie();
-    if (tok) headers["X-Ember-CSRF"] = tok;
-    const res = await fetch("/api/feeds/import", {
-      method: "POST",
-      credentials: "include",
-      headers,
-      body: form,
-    });
-    if (!res.ok) {
-      let msg = res.statusText;
-      try {
-        const j = (await res.json()) as { error?: { message?: string } };
-        if (j?.error?.message) msg = j.error.message;
-      } catch {
-        /* keep statusText */
-      }
-      throw new ApiError(res.status, "http_" + res.status, msg);
-    }
-    return res.json();
-  },
-  importTTRSS: async (
-    file: File,
-  ): Promise<{ data: { total: number; imported: number; skipped: number } }> => {
-    const form = new FormData();
-    form.append("file", file);
-    const headers: Record<string, string> = {};
-    const tok = readCSRFCookie();
-    if (tok) headers["X-Ember-CSRF"] = tok;
-    const res = await fetch("/api/feeds/import-ttrss", {
-      method: "POST",
-      credentials: "include",
-      headers,
-      body: form,
-    });
-    if (!res.ok) {
-      let msg = res.statusText;
-      try {
-        const j = (await res.json()) as { error?: { message?: string } };
-        if (j?.error?.message) msg = j.error.message;
-      } catch {
-        /* keep statusText */
-      }
-      throw new ApiError(res.status, "http_" + res.status, msg);
-    }
-    return res.json();
-  },
+  importOPML: (file: File) => upload<{ imported: number }>("/api/feeds/import", file),
+  importTTRSS: (file: File) =>
+    upload<{ total: number; imported: number; skipped: number }>("/api/feeds/import-ttrss", file),
   importTTRSSAPI: (body: {
     url: string;
     username: string;
@@ -411,8 +393,8 @@ export const api = {
 
   // Passkeys --------------------------------------------------------
   listPasskeys: () => call<PasskeySummary[]>("GET", "/api/me/passkeys"),
-  passkeyRegisterBegin: () =>
-    call<PasskeyChallenge>("POST", "/api/me/passkeys/register/begin"),
+  passkeyRegisterBegin: (current_password: string) =>
+    call<PasskeyChallenge>("POST", "/api/me/passkeys/register/begin", { current_password }),
   passkeyRegisterFinish: (session_id: string, name: string, response: unknown) =>
     call<PasskeySummary>("POST", "/api/me/passkeys/register/finish", {
       session_id,

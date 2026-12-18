@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -105,5 +106,44 @@ func TestGuardedTransport_PreservesDefaultsAndPins(t *testing.T) {
 	}
 	if _, err := tr.DialContext(context.Background(), "tcp", "127.0.0.1:80"); !errors.Is(err, ErrPrivate) {
 		t.Errorf("guarded transport dialed loopback: %v", err)
+	}
+}
+
+// Non-unicast and translation ranges that can reach internal hosts (or are
+// never valid fetch targets) must be blocked; nearby public addresses must
+// still pass.
+func TestCheck_ReservedAndTranslationRanges(t *testing.T) {
+	for _, tc := range []struct {
+		host    string
+		blocked bool
+	}{
+		{"64:ff9b:1::7f00:1", true},                    // local-use NAT64 (RFC 8215)
+		{"::ffff:0:7f00:1", true},                      // SIIT IPv4-translated (RFC 6145)
+		{"2001:0:4136:e378:8000:63bf:3fff:fdd2", true}, // Teredo
+		{"224.0.0.1", true},                            // multicast
+		{"239.255.255.250", true},                      // multicast (SSDP)
+		{"240.0.0.1", true},                            // reserved
+		{"255.255.255.255", true},                      // limited broadcast
+		{"198.18.0.1", true},                           // benchmarking
+		{"198.19.255.255", true},                       // benchmarking
+		{"ff02::1", true},                              // IPv6 multicast
+		{"ff05::1:3", true},                            // IPv6 multicast
+		{"8.8.8.8", false},                             // public control
+		{"198.20.0.1", false},                          // just past 198.18.0.0/15
+		{"223.255.255.255", false},                     // just below multicast
+		{"2606:4700::1111", false},                     // public IPv6 control
+		{"2001:4860:4860::8888", false},                // public, outside 2001::/32
+	} {
+		raw := "http://" + tc.host + "/"
+		if strings.Contains(tc.host, ":") {
+			raw = "http://[" + tc.host + "]/"
+		}
+		err := CheckWith(context.Background(), raw, false, failResolve)
+		if tc.blocked && !errors.Is(err, ErrPrivate) {
+			t.Errorf("%s: err = %v, want ErrPrivate", tc.host, err)
+		}
+		if !tc.blocked && err != nil {
+			t.Errorf("%s: public address blocked: %v", tc.host, err)
+		}
 	}
 }

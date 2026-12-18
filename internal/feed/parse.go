@@ -51,6 +51,9 @@ func Parse(_ context.Context, feedID int64, body []byte, sourceURL string) (Pars
 			out.SiteURL = u.String()
 		}
 	}
+	// SiteURL is rendered as a link and passed on by the Fever API and OPML
+	// export, so drop javascript:/data: and other non-web schemes.
+	out.SiteURL = SafeHTTPURL(out.SiteURL)
 
 	for _, it := range parsed.Items {
 		a := normalizeItem(it, feedID, base)

@@ -82,11 +82,16 @@ func (o *OpenAI) SetOptions(opts Options) { o.options.Store(&opts) }
 // ships "https://api.openai.com" in some docs), so /v1 is appended only when
 // it isn't already there.
 func (o *OpenAI) endpoint() string {
-	base := o.load(&o.baseURL)
+	return versionedURL(o.load(&o.baseURL), "/chat/completions")
+}
+
+// versionedURL joins base and path with a /v1 segment unless base already
+// ends in one.
+func versionedURL(base, path string) string {
 	if strings.HasSuffix(base, "/v1") {
-		return base + "/chat/completions"
+		return base + path
 	}
-	return base + "/v1/chat/completions"
+	return base + "/v1" + path
 }
 
 type chatMessage struct {
@@ -120,27 +125,20 @@ func (o *OpenAI) Summarize(ctx context.Context, title, text string) (Result, str
 	if o.load(&o.baseURL) == "" || model == "" {
 		return Result{}, "", errors.New("summarize: openai url/model not configured")
 	}
-	maxInput := o.MaxInput
-	if maxInput == 0 {
-		maxInput = DefaultMaxInput
-	}
 	req := chatRequest{
 		Model:  model,
 		Stream: false,
 		Messages: []chatMessage{
 			{Role: "system", Content: systemInstruction},
-			{Role: "user", Content: BuildArticleBlock(title, text, maxInput)},
+			{Role: "user", Content: BuildArticleBlock(title, text, maxInputOrDefault(o.MaxInput))},
 		},
 	}
-	if opts := o.Options(); opts.Temperature > 0 || opts.TopP > 0 {
-		if opts.Temperature > 0 {
-			t := opts.Temperature
-			req.Temperature = &t
-		}
-		if opts.TopP > 0 {
-			p := opts.TopP
-			req.TopP = &p
-		}
+	opts := o.Options()
+	if opts.Temperature > 0 {
+		req.Temperature = &opts.Temperature
+	}
+	if opts.TopP > 0 {
+		req.TopP = &opts.TopP
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -197,11 +195,7 @@ func (o *OpenAI) ListModels(ctx context.Context) ([]InstalledModel, error) {
 	if base == "" {
 		return nil, errors.New("summarize: openai url not configured")
 	}
-	url := base + "/v1/models"
-	if strings.HasSuffix(base, "/v1") {
-		url = base + "/models"
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, versionedURL(base, "/models"), nil)
 	if err != nil {
 		return nil, err
 	}

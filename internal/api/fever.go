@@ -142,7 +142,7 @@ func (d *Dependencies) handleFever(w http.ResponseWriter, r *http.Request) {
 	if mark := r.FormValue("mark"); mark != "" {
 		as := r.FormValue("as")
 		idStr := r.FormValue("id")
-		id, _ := strconv.ParseInt(idStr, 10, 64)
+		id, idErr := strconv.ParseInt(idStr, 10, 64)
 		if mark == "item" && id > 0 {
 			var markErr error
 			switch as {
@@ -160,6 +160,25 @@ func (d *Dependencies) handleFever(w http.ResponseWriter, r *http.Request) {
 			if markErr != nil {
 				slog.Default().Warn("fever: mark item failed",
 					"user_id", user.ID, "mark", mark, "as", as, "id", id, "err", markErr)
+			}
+		}
+		// mark=feed / mark=group only define as=read, bounded by before
+		// (created_on_time). Group 0 is Fever's "Kindling" (all items);
+		// negative groups (Sparks) have no Ember equivalent and are ignored.
+		before, _ := strconv.ParseInt(r.FormValue("before"), 10, 64)
+		if as == "read" && before > 0 {
+			var markErr error
+			switch {
+			case mark == "feed" && id > 0:
+				markErr = d.Store.FeverMarkRead(r.Context(), user.ID, id, 0, before)
+			case mark == "group" && id >= 0 && idErr == nil:
+				// idErr guard: a malformed id parses to 0, which would
+				// otherwise mean "mark everything".
+				markErr = d.Store.FeverMarkRead(r.Context(), user.ID, 0, id, before)
+			}
+			if markErr != nil {
+				slog.Default().Warn("fever: mark failed",
+					"user_id", user.ID, "mark", mark, "id", id, "err", markErr)
 			}
 		}
 	}

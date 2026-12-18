@@ -1,3 +1,7 @@
+---
+description: "Install Ember, the self-hosted RSS reader, with Docker Compose or as a single Go binary — set two values, start the stack and read your first feeds in minutes."
+---
+
 # Getting started
 
 Ember runs as a Docker stack (`ember` + `caddy` + `ollama`) or as a standalone Go binary if you'd rather host Ollama elsewhere.
@@ -15,7 +19,7 @@ The default `deploy/docker-compose.yml` still builds locally from the `Dockerfil
 ## Prerequisites
 
 - Docker + docker-compose (or Podman) for the stack flow.
-- Go 1.26.11+ if building from source — the version `go.mod` requires. An older Go (1.21 or later) fetches it automatically unless `GOTOOLCHAIN=local` is set.
+- Go 1.26.12+ if building from source — the version `go.mod` requires. An older Go (1.21 or later) fetches it automatically unless `GOTOOLCHAIN=local` is set.
 - A domain or localhost host pointing at your machine.
 
 ## Stack install (recommended)

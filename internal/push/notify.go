@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 
@@ -83,10 +84,19 @@ func NewNotifier(keys Keys, contactEmail string, store SubStore, logger *slog.Lo
 		// but a push service could 30x to a private/metadata address. Re-check
 		// every redirect hop, mirroring the feed fetcher.
 		httpClient: &http.Client{
+			// Bounds a stalled push service; callers may pass a ctx
+			// without a deadline.
+			Timeout: 30 * time.Second,
 			// IP-pinning transport closes the DNS-rebind window between the
 			// registration-time Check and the actual delivery dial.
 			Transport: urlcheck.GuardedTransport(allowPrivate),
-			CheckRedirect: func(req *http.Request, _ []*http.Request) error {
+			// Same 10-hop cap as feed.RedirectGuard (not reused because its
+			// validator gets no request ctx); without it a self-redirecting
+			// endpoint loops until ctx expires.
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 10 {
+					return errors.New("stopped after 10 redirects")
+				}
 				return urlcheck.Check(req.Context(), req.URL.String(), allowPrivate)
 			},
 		},

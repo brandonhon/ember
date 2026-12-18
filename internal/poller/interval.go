@@ -62,15 +62,5 @@ func AdaptiveInterval(in IntervalInputs, minIv, maxIv time.Duration) time.Durati
 	default:
 		next = cur
 	}
-	return clamp(next, minIv, maxIv)
-}
-
-func clamp(d, lo, hi time.Duration) time.Duration {
-	if d < lo {
-		return lo
-	}
-	if d > hi {
-		return hi
-	}
-	return d
+	return max(minIv, min(next, maxIv))
 }
