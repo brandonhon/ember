@@ -29,31 +29,22 @@ func (s *Store) AnyPasskeyExists(ctx context.Context) (bool, error) {
 
 // ListPasskeys returns all passkeys for a user, newest first.
 func (s *Store) ListPasskeys(ctx context.Context, userID int64) ([]models.Passkey, error) {
-	rows, err := s.DB.QueryContext(ctx, `
+	return queryAll(ctx, s.DB, func(r scannable) (models.Passkey, error) {
+		var p models.Passkey
+		var be, bs int
+		err := r.Scan(&p.ID, &p.UserID, &p.CredentialID, &p.PublicKey,
+			&p.AttestationTyp, &p.AAGUID, &p.SignCount, &p.Transports,
+			&be, &bs, &p.Name, &p.CreatedAt, &p.LastUsedAt)
+		p.BackupEligible = be != 0
+		p.BackupState = bs != 0
+		return p, err
+	}, `
 		SELECT id, user_id, credential_id, public_key, attestation_typ, aaguid,
 		       sign_count, transports, backup_eligible, backup_state, name,
 		       created_at, last_used_at
 		FROM passkeys
 		WHERE user_id = ?
 		ORDER BY created_at DESC, id DESC`, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []models.Passkey
-	for rows.Next() {
-		var p models.Passkey
-		var be, bs int
-		if err := rows.Scan(&p.ID, &p.UserID, &p.CredentialID, &p.PublicKey,
-			&p.AttestationTyp, &p.AAGUID, &p.SignCount, &p.Transports,
-			&be, &bs, &p.Name, &p.CreatedAt, &p.LastUsedAt); err != nil {
-			return nil, err
-		}
-		p.BackupEligible = be != 0
-		p.BackupState = bs != 0
-		out = append(out, p)
-	}
-	return out, rows.Err()
 }
 
 // GetPasskeyByCredentialID looks up a passkey by its raw credential ID.

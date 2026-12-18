@@ -69,6 +69,10 @@ type passkeyCeremonyResp struct {
 	Options   json.RawMessage `json:"options"`
 }
 
+type passkeyRegisterBeginReq struct {
+	CurrentPassword string `json:"current_password"`
+}
+
 // passkeyFinishReq carries a completed ceremony back from the browser. Register
 // also sets Name (a friendly label for the new credential); login ignores it.
 type passkeyFinishReq struct {
@@ -94,6 +98,21 @@ func (d *Dependencies) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http
 		return
 	}
 	u, _ := auth.FromContext(r.Context())
+	var req passkeyRegisterBeginReq
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	// A passkey outlives a password change, so enrolling one re-checks the
+	// current password: otherwise a stolen session could plant a permanent
+	// credential. Throttled exactly like login — see Auth.Reauthenticate.
+	err := d.Auth.Reauthenticate(r.Context(), u, req.CurrentPassword)
+	if writeThrottled(w, err) {
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "current password is wrong")
+		return
+	}
 	opts, sid, err := d.WebAuthn.BeginRegister(r.Context(), u)
 	if err != nil {
 		internalError(w, "passkeys/begin-register", err)

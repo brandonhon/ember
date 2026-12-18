@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/brandonhon/ember/internal/models"
 	"github.com/brandonhon/ember/internal/store"
 )
 
@@ -46,5 +48,22 @@ func TestMaintenanceJobs_StampTickTime(t *testing.T) {
 				t.Errorf("%s not due again exactly %v after the tick that ran it", j.key, j.every)
 			}
 		})
+	}
+}
+
+// Feeds kept past their last unsubscribe because an article was still
+// referenced are collected by the daily retention job once nothing refers to
+// them any more.
+func TestRetentionPrune_SweepsOrphanFeeds(t *testing.T) {
+	ctx := context.Background()
+	lg := slog.New(slog.NewTextHandler(io.Discard, nil))
+	st := store.NewTest(t)
+	f, err := st.UpsertFeed(ctx, models.Feed{URL: "https://orphan.test/feed", Title: "Orphan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runRetentionPrune(ctx, st, lg, time.Now())
+	if _, err := st.GetFeed(ctx, f.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("subscriber-less unreferenced feed survived the retention job: %v", err)
 	}
 }

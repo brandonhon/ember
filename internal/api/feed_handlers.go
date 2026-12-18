@@ -199,6 +199,12 @@ func (d *Dependencies) handleUpdateFeed(w http.ResponseWriter, r *http.Request) 
 	// without half-applying.
 	if req.URL != nil {
 		if newURL := feed.NormalizeInputURL(*req.URL); newURL != "" {
+			// Ownership first: RepointSubscriptionFeed checks it too, but only
+			// after discovery has fetched the URL and UpsertFeed has created a
+			// feed row for it.
+			if _, err := d.Store.GetSubscriptionByID(r.Context(), u.ID, id); mapStoreError(w, err) {
+				return
+			}
 			target, ok := d.resolveFeedURL(w, r, newURL)
 			if !ok {
 				return

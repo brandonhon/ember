@@ -25,6 +25,10 @@ func (s *Store) BackfillClusters(ctx context.Context, batchSize int) (int, error
 		batchSize = 500
 	}
 	total := 0
+	// Keyset cursor: a title that fingerprints to '' (too short, stopwords,
+	// emoji) still matches the predicate after it's written, so re-selecting
+	// from the start would return the same full batch forever.
+	var lastID int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return total, err
@@ -37,9 +41,11 @@ func (s *Store) BackfillClusters(ctx context.Context, batchSize int) (int, error
 			SELECT id, IFNULL(url,''), IFNULL(title,''),
 			       IFNULL(cluster_id,''), IFNULL(title_fingerprint,'')
 			FROM articles
-			WHERE (cluster_id = '' AND IFNULL(url,'') <> '')
-			   OR (title_fingerprint = '' AND IFNULL(title,'') <> '')
-			LIMIT ?`, batchSize)
+			WHERE id > ?
+			  AND ((cluster_id = '' AND IFNULL(url,'') <> '')
+			   OR (title_fingerprint = '' AND IFNULL(title,'') <> ''))
+			ORDER BY id
+			LIMIT ?`, lastID, batchSize)
 		if err != nil {
 			return total, fmt.Errorf("backfill clusters: select: %w", err)
 		}
@@ -101,6 +107,7 @@ func (s *Store) BackfillClusters(ctx context.Context, batchSize int) (int, error
 			return total, fmt.Errorf("backfill clusters: commit: %w", err)
 		}
 		total += len(batch)
+		lastID = batch[len(batch)-1].id
 		if len(batch) < batchSize {
 			return total, nil
 		}

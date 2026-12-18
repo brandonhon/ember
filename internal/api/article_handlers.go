@@ -248,6 +248,15 @@ func (d *Dependencies) handleMarkAllRead(w http.ResponseWriter, r *http.Request)
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	// Only views with a scope this handler can reproduce. Anything else
+	// (starred, later, shared, a typo) would get no window from
+	// viewFreshAfter and mark every article read.
+	switch req.View {
+	case "", "unread", "fresh", "today":
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", "unsupported view")
+		return
+	}
 	// Boards take a different path — board_articles join, not subscription scope.
 	if req.BoardID > 0 {
 		// Confirm the board belongs to the caller — an unknown/foreign id is a

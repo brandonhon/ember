@@ -11,7 +11,8 @@
     savedSearches,
     summariesEnabled,
   } from "../lib/stores";
-  import { api, ApiError } from "../lib/api";
+  import { api } from "../lib/api";
+  import { errMessage } from "../lib/action.svelte";
   import type { Board, DiscoveredFeed, FeedWithCounts } from "../lib/types";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import FeedPickerModal from "./FeedPickerModal.svelte";
@@ -41,7 +42,7 @@
   let confirmReq = $state<ConfirmReq | null>(null);
   let confirmBusy = $state(false);
   async function runConfirm() {
-    if (!confirmReq) return;
+    if (!confirmReq || confirmBusy) return;
     confirmBusy = true;
     try {
       await confirmReq.run();
@@ -131,18 +132,24 @@
   onMount(() => document.addEventListener("click", onDocClick));
   onDestroy(() => document.removeEventListener("click", onDocClick));
 
+  // Run a sidebar mutation, then refresh the sidebar (and, with reloadList,
+  // the loaded article list). Failures are logged under `label`, not shown.
+  async function withRefresh(label: string, fn: () => Promise<unknown>, opts: { reloadList?: boolean } = {}) {
+    try {
+      await fn();
+      await refreshSidebar();
+      if (opts.reloadList) await loadArticles(get(activeView));
+    } catch (err) {
+      console.error(label, err);
+    }
+  }
+
   // Unlike mute, this changes the ARTICLE payload — summaries are blanked
   // per-user server-side — so the loaded list must be re-fetched too;
   // refreshSidebar alone would leave stale summary text on screen.
   async function toggleSummarize(f: FeedWithCounts) {
     menuFor = null;
-    try {
-      await api.updateFeed(f.subscription_id, { summarize: !f.summarize });
-      await refreshSidebar();
-      await loadArticles(get(activeView));
-    } catch (err) {
-      console.error("toggleSummarize", err);
-    }
+    await withRefresh("toggleSummarize", () => api.updateFeed(f.subscription_id, { summarize: !f.summarize }), { reloadList: true });
   }
 
   // Picking a mode implies opting back in: choosing WHEN a feed gets
@@ -152,23 +159,12 @@
   // text, so the loaded list has to be re-fetched too.
   async function setFeedMode(f: FeedWithCounts, mode: string) {
     menuFor = null;
-    try {
-      await api.updateFeed(f.subscription_id, { summarize_mode: mode, summarize: true });
-      await refreshSidebar();
-      await loadArticles(get(activeView));
-    } catch (err) {
-      console.error("setFeedMode", err);
-    }
+    await withRefresh("setFeedMode", () => api.updateFeed(f.subscription_id, { summarize_mode: mode, summarize: true }), { reloadList: true });
   }
 
   async function toggleMute(f: FeedWithCounts) {
     menuFor = null;
-    try {
-      await api.updateFeed(f.subscription_id, { muted: !f.muted });
-      await refreshSidebar();
-    } catch (err) {
-      console.error("toggleMute", err);
-    }
+    await withRefresh("toggleMute", () => api.updateFeed(f.subscription_id, { muted: !f.muted }));
   }
 
   async function deleteFeed(f: FeedWithCounts) {
@@ -198,13 +194,10 @@
 
   async function resummarize(f: FeedWithCounts) {
     menuFor = null;
-    try {
+    await withRefresh("resummarize", async () => {
       const res = await api.resummarizeFeed(f.subscription_id);
       alert(`Re-enqueued ${res.data.enqueued} of ${res.data.reset} skipped articles for summarization.`);
-      await refreshSidebar();
-    } catch (err) {
-      console.error("resummarize", err);
-    }
+    });
   }
 
   async function markFeedRead(f: FeedWithCounts) {
@@ -506,17 +499,13 @@
     e.preventDefault();
     if (!newSearchName.trim() || !newSearchQuery.trim()) return;
     creatingSearch = true;
-    try {
+    await withRefresh("createSavedSearch", async () => {
       await api.createSavedSearch(newSearchName.trim(), newSearchQuery.trim());
       newSearchName = "";
       newSearchQuery = "";
       newSearchFormOpen = false;
-      await refreshSidebar();
-    } catch (err) {
-      console.error("createSavedSearch", err);
-    } finally {
-      creatingSearch = false;
-    }
+    });
+    creatingSearch = false;
   }
   function deleteSavedSearch(id: number, name: string) {
     confirmReq = {
@@ -524,14 +513,7 @@
       message: `Remove "${name}" from your saved searches.`,
       confirmLabel: "Delete",
       destructive: true,
-      run: async () => {
-        try {
-          await api.deleteSavedSearch(id);
-          await refreshSidebar();
-        } catch (err) {
-          console.error("deleteSavedSearch", err);
-        }
-      },
+      run: () => withRefresh("deleteSavedSearch", () => api.deleteSavedSearch(id)),
     };
   }
   function isActiveSavedSearch(id: number): boolean {
@@ -654,12 +636,7 @@
     const name = renameValue.trim();
     renamingCategoryID = null;
     if (!name) return;
-    try {
-      await api.updateCategory(catID, { name });
-      await refreshSidebar();
-    } catch (err) {
-      console.error("rename category", err);
-    }
+    await withRefresh("rename category", () => api.updateCategory(catID, { name }));
   }
 
   function cancelRename() {
@@ -669,12 +646,7 @@
   async function pickCategoryColor(catID: number, color: string) {
     colorPickerFor = null;
     categoryMenuFor = null;
-    try {
-      await api.updateCategory(catID, { color });
-      await refreshSidebar();
-    } catch (err) {
-      console.error("color category", err);
-    }
+    await withRefresh("color category", () => api.updateCategory(catID, { color }));
   }
 
   async function deleteCategory(catID: number, name: string) {
@@ -704,28 +676,19 @@
     e.preventDefault();
     if (!newBoardName.trim()) return;
     creatingBoard = true;
-    try {
+    await withRefresh("createBoard", async () => {
       await api.createBoard(newBoardName.trim());
       newBoardName = "";
       newBoardFormOpen = false;
-      await refreshSidebar();
-    } catch (err) {
-      console.error("createBoard", err);
-    } finally {
-      creatingBoard = false;
-    }
+    });
+    creatingBoard = false;
   }
 
   // Pinning to a board is one of the three "I mean to read this" signals that
   // trigger a summary in on-demand mode. A board used for filing rather than
   // reading opts out of that here, so dropping something into it stays free.
   async function toggleBoardSummarize(b: Board) {
-    try {
-      await api.updateBoard(b.id, { summarize: !b.summarize });
-      await refreshSidebar();
-    } catch (err) {
-      console.error("toggleBoardSummarize", err);
-    }
+    await withRefresh("toggleBoardSummarize", () => api.updateBoard(b.id, { summarize: !b.summarize }));
   }
 
   async function deleteBoard(id: number, name: string) {
@@ -792,7 +755,7 @@
       await api.addFeed(feedsFound.length === 1 ? feedsFound[0].url : url, newFeedCategoryArg());
       await afterFeedsAdded();
     } catch (err) {
-      addError = err instanceof ApiError ? err.message : String(err);
+      addError = errMessage(err);
     } finally {
       addingFeed = false;
     }

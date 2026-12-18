@@ -1,6 +1,7 @@
 package filters
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -8,33 +9,78 @@ import (
 	"github.com/brandonhon/ember/internal/models"
 )
 
-// Validate (and therefore Apply, which calls it for every article x filter)
-// must go through reCache. A bare regexp.Compile here re-parses each pattern
-// on every ingested article; the cache exists precisely to avoid that.
-func TestValidate_UsesRegexCache(t *testing.T) {
-	pattern := "cache-probe-(alpha|beta)"
-	m := Match{Field: FieldTitle, Op: OpMatches, Value: pattern}
-	if err := m.Validate(); err != nil {
-		t.Fatalf("Validate: %v", err)
+func regexCacheLen() int {
+	n := 0
+	reCache.Range(func(_, _ any) bool { n++; return true })
+	return n
+}
+
+// Validate is reached with raw user input from /api/filters/preview and
+// /import; it must not store patterns in the process-wide cache, or every
+// distinct probe pattern stays in memory forever.
+func TestValidate_DoesNotGrowRegexCache(t *testing.T) {
+	before := regexCacheLen()
+	for i := range 200 {
+		pattern := fmt.Sprintf("validate-probe-%d-(a|b)", i)
+		m := Match{Field: FieldTitle, Op: OpMatches, Value: pattern}
+		if err := m.Validate(); err != nil {
+			t.Fatalf("Validate(%q): %v", pattern, err)
+		}
+		if _, err := ParseMatch(fmt.Sprintf(`{"field":"title","op":"matches","value":%q}`, pattern)); err != nil {
+			t.Fatalf("ParseMatch(%q): %v", pattern, err)
+		}
+		if _, cached := reCache.Load(pattern); cached {
+			t.Fatalf("Validate cached %q", pattern)
+		}
+	}
+	if after := regexCacheLen(); after != before {
+		t.Errorf("reCache grew from %d to %d entries during Validate", before, after)
+	}
+	// An invalid pattern must still be rejected.
+	bad := Match{Field: FieldTitle, Op: OpMatches, Value: "unclosed(["}
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "invalid regex") {
+		t.Errorf("invalid regex: got %v, want invalid regex error", err)
+	}
+}
+
+// Apply runs per article x filter in the poller hot path; its validation
+// and matching must reuse the cached compiled pattern rather than
+// recompiling on every article. Case-insensitive, so Matches caches
+// "(?i)"+pattern and the bare pattern can only come from validation.
+func TestApply_UsesRegexCache(t *testing.T) {
+	pattern := "apply-cache-probe-(alpha|beta)"
+	rules := []models.Filter{{
+		ID: 1, Enabled: true, Action: string(ActionStar),
+		MatchJSON: fmt.Sprintf(`{"field":"title","op":"matches","value":%q}`, pattern),
+	}}
+	a := models.Article{Title: "apply-cache-probe-beta"}
+	if !Apply(rules, a, time.Now()).Star {
+		t.Fatal("rule did not match")
 	}
 	first, ok := reCache.Load(pattern)
 	if !ok {
-		t.Fatal("Validate did not populate reCache — it is compiling on every call")
+		t.Fatal("Apply did not populate reCache — it is compiling on every call")
 	}
-	if err := m.Validate(); err != nil {
-		t.Fatalf("Validate (2nd): %v", err)
+	Apply(rules, a, time.Now())
+	if second, _ := reCache.Load(pattern); first != second {
+		t.Error("second Apply replaced the cached regexp instead of reusing it")
 	}
-	second, _ := reCache.Load(pattern)
-	if first != second {
-		t.Error("second Validate replaced the cached regexp instead of reusing it")
+}
+
+// Matches is also reached from the preview endpoint with unsaved user
+// patterns, so the cache must stay bounded no matter how many distinct
+// patterns pass through it.
+func TestRegexCache_Bounded(t *testing.T) {
+	// Leave an empty cache so a near-full one can't reset mid-assertion in
+	// a later cache test.
+	t.Cleanup(func() { reCache.Clear(); reCacheSize.Store(0) })
+	for i := range maxRegexCacheEntries + 1000 {
+		if _, err := cachedRegexp(fmt.Sprintf("bound-probe-%d", i)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// An invalid pattern must still error and must not be cached.
-	bad := Match{Field: FieldTitle, Op: OpMatches, Value: "unclosed(["}
-	if err := bad.Validate(); err == nil {
-		t.Error("invalid regex accepted")
-	}
-	if _, cached := reCache.Load("unclosed(["); cached {
-		t.Error("invalid pattern was cached")
+	if n := regexCacheLen(); n > maxRegexCacheEntries {
+		t.Errorf("reCache holds %d entries, want <= %d", n, maxRegexCacheEntries)
 	}
 }
 

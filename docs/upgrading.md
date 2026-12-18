@@ -1,3 +1,7 @@
+---
+description: "Upgrade a self-hosted Ember install safely: back up, pull the new release with Docker Compose or the binary, let migrations run, verify and roll back if needed."
+---
+
 # Upgrading
 
 Ember ships as tagged releases (`vX.Y.Z`). Upgrading means running the newer build — there is no separate migration step to run by hand: schema migrations are embedded in the binary and applied automatically at startup.
@@ -89,6 +93,7 @@ If you didn't take a backup and only need to undo a small change, restore from t
 ## Notes
 
 - **Duplicate account emails are de-duplicated.** A migration adds a unique constraint on the account email. If two accounts somehow shared an address, the later (higher-id) one's email is cleared on first boot — sign in and re-enter a unique address under **Settings → Profile** (email is used only for the daily digest). Changing an email now also requires the account's current password.
+- **0.9.10: re-enter the Fever key after a password change.** The Fever API key is now replaced whenever a password changes, so mobile apps (Reeder, FeedMe, …) need the new key from **Settings → Mobile clients**. Scripts that call the JSON API must send `Content-Type: application/json` (anything else gets `415`), and Fever "mark feed/group as read" requests must include `before`.
 - **Pin in production.** Use an immutable `vX.Y.Z` tag so a `docker compose pull` is a deliberate, reviewed upgrade rather than a surprise.
 - **Single instance.** Ember is one process over one SQLite file; there's no rolling/zero-downtime upgrade — the brief restart is expected.
 - **Config drift.** If a release adds or renames an env var, update your `.env` before restarting. Required vars are listed in [Configuration](/configuration#required-env-vars).

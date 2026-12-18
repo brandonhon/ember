@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { shortcutFor } from "./keyboard";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { attach, shortcutFor } from "./keyboard";
 
 describe("shortcutFor", () => {
   it("maps j/k to next/prev", () => {
@@ -34,5 +34,36 @@ describe("shortcutFor", () => {
 
   it("still works when focus is on a div", () => {
     expect(shortcutFor({ key: "j", target: { tagName: "DIV" } })).toBe("next");
+  });
+});
+
+describe("shortcutFor contenteditable", () => {
+  it("ignores keys typed into a contenteditable element", () => {
+    expect(shortcutFor({ key: "j", target: { tagName: "DIV", isContentEditable: true } })).toBeNull();
+  });
+});
+
+describe("attach", () => {
+  let cleanup = () => {};
+  afterEach(() => {
+    cleanup();
+    document.body.innerHTML = "";
+  });
+
+  it("fires shortcuts when no modal is open", () => {
+    const handle = vi.fn();
+    cleanup = attach(handle);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "s" }));
+    expect(handle).toHaveBeenCalledWith("toggle-star", expect.anything());
+  });
+
+  it("does not fire shortcuts behind an open modal dialog", () => {
+    const handle = vi.fn();
+    cleanup = attach(handle);
+    document.body.innerHTML = '<div role="dialog" aria-modal="true"><button>OK</button></div>';
+    const ev = new KeyboardEvent("keydown", { key: "s", cancelable: true });
+    window.dispatchEvent(ev);
+    expect(handle).not.toHaveBeenCalled();
+    expect(ev.defaultPrevented).toBe(false);
   });
 });

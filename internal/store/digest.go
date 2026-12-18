@@ -58,22 +58,13 @@ func (s *Store) MarkDigestSent(ctx context.Context, userID, when int64) error {
 // ListEnabledDigests returns every digest row with enabled=1. The runner
 // scans these every tick to decide who's due. Cheap at our scale.
 func (s *Store) ListEnabledDigests(ctx context.Context) ([]models.UserDigest, error) {
-	rows, err := s.DB.QueryContext(ctx, `
-		SELECT user_id, enabled, view_kind, view_value, hour_utc, minute_utc, last_sent_at, email_override
-		FROM user_digests WHERE enabled = 1`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []models.UserDigest
-	for rows.Next() {
+	return queryAll(ctx, s.DB, func(r scannable) (models.UserDigest, error) {
 		var d models.UserDigest
 		var enabled int
-		if err := rows.Scan(&d.UserID, &enabled, &d.ViewKind, &d.ViewValue, &d.HourUTC, &d.MinuteUTC, &d.LastSentAt, &d.EmailOverride); err != nil {
-			return nil, err
-		}
+		err := r.Scan(&d.UserID, &enabled, &d.ViewKind, &d.ViewValue, &d.HourUTC, &d.MinuteUTC, &d.LastSentAt, &d.EmailOverride)
 		d.Enabled = enabled == 1
-		out = append(out, d)
-	}
-	return out, rows.Err()
+		return d, err
+	}, `
+		SELECT user_id, enabled, view_kind, view_value, hour_utc, minute_utc, last_sent_at, email_override
+		FROM user_digests WHERE enabled = 1`)
 }

@@ -72,6 +72,17 @@ var privateBlocks = mustParseCIDRs(
 	"fe80::/10",    // link-local IPv6
 	"2002::/16",    // 6to4 — encodes a (possibly private) IPv4 in bits 16-47
 	"64:ff9b::/96", // NAT64 well-known prefix (RFC 6052) — maps to IPv4
+	// Further IPv4-embedding / tunnelling prefixes: each can carry a private
+	// IPv4 to a translator or relay. (The v4-MAPPED ::ffff:0:0/96 needs no
+	// entry: To4() folds it into the IPv4 checks above.)
+	"64:ff9b:1::/48",  // local-use NAT64 (RFC 8215)
+	"::ffff:0:0:0/96", // SIIT IPv4-translated (RFC 6145)
+	"2001::/32",       // Teredo — embeds server/client IPv4
+	// Never valid unicast fetch targets.
+	"224.0.0.0/4",   // multicast
+	"240.0.0.0/4",   // reserved, incl. 255.255.255.255 broadcast
+	"198.18.0.0/15", // benchmarking (RFC 2544), often internal in practice
+	"ff00::/8",      // IPv6 multicast
 )
 
 // Resolver lets tests inject a fake DNS lookup. Defaults to net.LookupIP.

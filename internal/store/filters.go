@@ -44,44 +44,18 @@ func (s *Store) GetFilter(ctx context.Context, userID, id int64) (models.Filter,
 // ListFilters returns all the user's filters ordered by priority asc,
 // then id asc — same order the poller sees them.
 func (s *Store) ListFilters(ctx context.Context, userID int64) ([]models.Filter, error) {
-	rows, err := s.DB.QueryContext(ctx,
+	return queryAll(ctx, s.DB, scanFilter,
 		`SELECT `+filterSelectCols+` FROM filters WHERE user_id = ? ORDER BY priority ASC, id ASC`, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []models.Filter
-	for rows.Next() {
-		f, err := scanFilter(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
 }
 
 // ListActiveFilters returns the user's enabled filters in priority
 // order (used by the poller hot path). Index idx_filters_user_prio
 // supports this query.
 func (s *Store) ListActiveFilters(ctx context.Context, userID int64) ([]models.Filter, error) {
-	rows, err := s.DB.QueryContext(ctx,
+	return queryAll(ctx, s.DB, scanFilter,
 		`SELECT `+filterSelectCols+` FROM filters
 		 WHERE user_id = ? AND enabled = 1
 		 ORDER BY priority ASC, id ASC`, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []models.Filter
-	for rows.Next() {
-		f, err := scanFilter(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
 }
 
 // UpdateFilterPatch is a sparse patch.
@@ -123,7 +97,9 @@ func (s *Store) UpdateFilter(ctx context.Context, userID, id int64, p UpdateFilt
 		args = append(args, *p.ActionValue)
 	}
 	if len(sets) == 0 {
-		return nil
+		// Nothing to write, but an unknown or foreign id is still not found.
+		_, err := s.GetFilter(ctx, userID, id)
+		return err
 	}
 	args = append(args, id, userID)
 	res, err := s.DB.ExecContext(ctx,

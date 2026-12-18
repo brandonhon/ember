@@ -134,3 +134,68 @@ func TestParseResult_LabelOffsetsSurviveCaseMappingLengthChanges(t *testing.T) {
 		})
 	}
 }
+
+// The hosted backends share Ollama's zero-MaxInput fallback: a zero value
+// means DefaultMaxInput, not "no truncation".
+func TestHostedBackends_DefaultZeroMaxInput(t *testing.T) {
+	long := strings.Repeat("x", DefaultMaxInput+500)
+	countBodyX := func(t *testing.T, s string) int {
+		t.Helper()
+		i, j := strings.Index(s, "<body>"), strings.Index(s, "</body>")
+		if i < 0 || j < i {
+			t.Fatalf("no <body> section in %q", s)
+		}
+		return strings.Count(s[i:j], "x")
+	}
+
+	t.Run("openai", func(t *testing.T) {
+		var saw struct {
+			Messages []struct{ Role, Content string } `json:"messages"`
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(b, &saw)
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"SUMMARY: a\n\nPOINTS:\n- b"}}]}`)
+		}))
+		defer srv.Close()
+		o := NewOpenAI(srv.URL, "", "m")
+		o.MaxInput = 0
+		if _, _, err := o.Summarize(context.Background(), "T", long); err != nil {
+			t.Fatal(err)
+		}
+		if len(saw.Messages) != 2 {
+			t.Fatalf("messages = %+v", saw.Messages)
+		}
+		if got := countBodyX(t, saw.Messages[1].Content); got != DefaultMaxInput {
+			t.Errorf("body runes = %d, want %d", got, DefaultMaxInput)
+		}
+	})
+
+	t.Run("anthropic", func(t *testing.T) {
+		var saw struct {
+			Messages []struct {
+				Content []struct{ Text string } `json:"content"`
+			} `json:"messages"`
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(b, &saw)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"m","type":"message","role":"assistant","model":"x",
+				"content":[{"type":"text","text":"SUMMARY: a\n\nPOINTS:\n- b"}],
+				"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+		}))
+		defer srv.Close()
+		c := newClaudeWithBaseURL("k", "m", srv.URL)
+		c.MaxInput = 0
+		if _, _, err := c.Summarize(context.Background(), "T", long); err != nil {
+			t.Fatal(err)
+		}
+		if len(saw.Messages) != 1 || len(saw.Messages[0].Content) != 1 {
+			t.Fatalf("messages = %+v", saw.Messages)
+		}
+		if got := countBodyX(t, saw.Messages[0].Content[0].Text); got != DefaultMaxInput {
+			t.Errorf("body runes = %d, want %d", got, DefaultMaxInput)
+		}
+	})
+}
