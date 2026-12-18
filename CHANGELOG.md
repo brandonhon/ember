@@ -15,6 +15,13 @@ them.
 
 ## [Unreleased]
 
+### Changed
+
+- The docs site's build tool now runs Vite 6.4.6 (pinned under VitePress
+  1.6.4, which asks for Vite 5) to clear the critical dev-server advisory
+  GHSA-p4f5-76q4-ffq7, which has no fixed Vite 5. Website build only —
+  nothing here reaches the Ember binary or container image.
+
 ## [0.9.10] - 2026-12-18
 
 ### Changed
